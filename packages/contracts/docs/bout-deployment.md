@@ -4,11 +4,12 @@
 
 ## 구성과 사전 조건
 
-- BOUT: 이름/심볼 `BOUT`, decimals `18`, 초기 공급량 `0`, Permit/EIP-3009 도메인 `BOUT` / `1` / chainId / 토큰 프록시.
+- BOUT: 이름/심볼 `BOUT`, decimals `18`, 초기 공급량 `0`, 공개 `burn`·`burnFrom` 및 ERC-5805/6372 snapshot 투표 지원. Permit/EIP-3009/서명 위임 도메인은 `BOUT` / `1` / chainId / 토큰 프록시다.
 - Claim: 도메인 `BoutletRewardClaim` / `1` / chainId / Gateway 프록시. Gateway는 초기 정지 상태다.
 - 두 구현체는 UUPS/ERC-1967이며 프록시 생성자에서 원자적으로 초기화한다. 토큰의 Gateway 연결은 1회만 가능하다.
 - Node.js 22 LTS, 프로젝트의 Yarn 4, `yarn install --immutable`을 사용한다. OZ contracts/upgradeable `5.6.1`, upgrades-core `1.47.0`을 고정했다.
 - 금액·발행 한도는 atomic 정수 문자열이다. 예: 1 BOUT=`1000000000000000000`. 토큰 경제의 총 발행량을 코드의 임의 기본값으로 정하지 않았다.
+- 첫 배포 구현부터 소각·의결권 이력을 포함한다. 신규 production V2를 따로 배포하는 절차가 아니다. 발행 ceiling은 `MAX_VOTING_SUPPLY=2^208-1` atomic 이하이며 소각 후에도 `totalMinted`는 유지한다. `totalSupply <= totalMinted`가 정상이다.
 - `bout.env.example`의 공개 설정 이름을 확인하고 Facilitator 루트 `.env` 또는 환경/Hardhat keystore에 입력한다. 실제 키와 서명 파일은 커밋하지 않는다.
 
 ## 빌드와 자동 검증
@@ -191,3 +192,21 @@ yarn contracts:bout:prepare-upgrade:giwa
 후속 release는 `BOUT_REFERENCE_TOKEN_CONTRACT`와 `BOUT_REFERENCE_GATEWAY_CONTRACT`로 해당 release의 실제 구현체 FQN을 지정해 archive한다. archive의 `targets`가 다음 upgrade에서 정확한 reference identity가 된다. V1 이름을 새 구현체 코드로 덮어써 과거 baseline을 대신하지 않는다.
 
 관련 문서: [Server 연동](./bout-server-integration.md), [보안·운영 불변식](./bout-security.md), [OpenZeppelin 검증 도구](https://docs.openzeppelin.com/upgrades-plugins/api-core).
+
+## 최초 소각·보유자 거버넌스 준비
+
+소각과 vote checkpoint는 첫 `BOUTToken` 배포에 이미 포함된다. 별도 production V2를 만들거나 과거 공급량을 소급 등록하지 않는다. `burn`·`burnFrom`은 current supply를 줄이지만 누적 발행량·발행 여유·소비된 Reward Claim은 복원하지 않는다. check는 정상적인 `totalSupply <= totalMinted` 관계를 검사한다.
+
+별도 Governor/Timelock을 준비할 때는 `bout.env.example`의 양수 `BOUT_GOV_*` 설정을 검토하고 다음 명령을 사용한다.
+
+```sh
+yarn contracts:deploy:bout:governance:local
+# 운영자가 별도로 GIWA에 배포할 때:
+yarn contracts:deploy:bout:governance:giwa
+```
+
+Governor/Timelock 역할 연결은 atomic bootstrap 한 트랜잭션으로 완료하며 임시 bootstrap admin을 남기지 않는다. 이 배포는 Token/Gateway owner를 자동 이전하지 않는다. Token/Gateway bootstrap admin은 승인된 초기 Reward Claim·위임·과거 의결권을 준비해 공급량 0의 제안 봉쇄를 피한다. 이후 `contracts:bout:governance:handoff:local` 또는 `:giwa`로 admin의 소유권 이전 calldata와 holder의 인수 제안을 준비한다. 이 명령은 거래를 전송하지 않는다.
+
+제안·투표·queue·실행 지연·execute가 실제 완료되면 `BOUT_GOV_HANDOFF_FINALIZE=1`, `BOUT_GOV_EXECUTION_TX_HASH`를 지정해 정확한 실행 영수증과 현재 소유자를 검증한 뒤 manifest를 명시 인수한다. 이후 재실행에 사용하는 `BOUT_ADMIN_ADDRESS`도 검증한 Timelock 주소로 맞춘다. 일반 check의 pending-owner drift 경고를 무시하거나 임의 manifest 변경만으로 인수를 완료 처리하지 않는다.
+
+토큰 clock과 voting delay/period는 **블록 수**, 서명 expiry와 Timelock delay는 **초**다. 정족수·의결권과 초기 공급 정책을 확정한 뒤 실행한다. 전체 절차와 서명 nonce 공유, snapshot 한계는 [소각·거버넌스 가이드](bout-governance.md)를 따른다. 이 구현 작업은 Server 투표 UI/API 또는 실제 체인 배포를 수행하지 않는다.

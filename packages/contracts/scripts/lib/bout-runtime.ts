@@ -47,6 +47,15 @@ export interface BOUTManifest {
     directory: string;
     targets: { token: string; gateway: string };
   };
+  governanceHandoffs?: {
+    previousAdmin: Address;
+    timelock: Address;
+    governor: Address;
+    proposalId: string;
+    executionTx: Hex;
+    blockNumber: string;
+    blockHash: Hex;
+  }[];
   contracts: Partial<Record<ContractKey, DeploymentRecord>>;
   journal: Record<string, JournalEntry>;
   status: 'DEPLOYING' | 'AWAITING_ADMIN_ACCEPTANCE' | 'READY_PAUSED' | 'LIVE';
@@ -103,7 +112,7 @@ export async function loadManifest(path: string): Promise<BOUTManifest | undefin
   }
 }
 
-export async function saveManifest(path: string, manifest: BOUTManifest) {
+export async function saveManifest<T>(path: string, manifest: T) {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
   await writeFile(temporary, `${stringify(manifest)}\n`, { mode: 0o600 });
@@ -262,7 +271,7 @@ export async function readBOUTState(
     name !== 'BOUT' ||
     symbol !== 'BOUT' ||
     decimals !== 18 ||
-    totalSupply !== totalMinted ||
+    totalSupply > totalMinted ||
     totalMinted > issuanceLimit ||
     signerEpoch < 1n ||
     tokenDomain[1] !== 'BOUT' ||
@@ -276,7 +285,12 @@ export async function readBOUTState(
   ) {
     throw new Error('BOUT token/domain/supply invariant failed');
   }
+  const votingClockMode = await token.read.CLOCK_MODE();
+  if (votingClockMode !== 'mode=blocknumber&from=default')
+    throw new Error('Unexpected BOUT voting clock mode');
   return {
+    votingClockMode,
+    totalBurned: totalMinted - totalSupply,
     tokenOwner,
     gatewayOwner,
     tokenPendingOwner,
@@ -296,9 +310,11 @@ export async function readBOUTState(
 }
 
 /** Persist intent BEFORE broadcast. An unresolved intent is never silently sent again. */
-export async function journalTransaction(
+export async function journalTransaction<
+  T extends { journal: Record<string, JournalEntry> },
+>(
   context: BOUTContext,
-  manifest: BOUTManifest,
+  manifest: T,
   label: string,
   send: (nonce: number) => Promise<Hex>,
 ) {

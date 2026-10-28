@@ -10,7 +10,7 @@ Facilitator 루트의 `yarn contracts:bout:export`는 `packages/contracts/bundle
 - Server의 기존 `boutlet-v2-season-design.md` 16·28장에 있는 전송 제한·BOUT whitelist 전제는 이 정책으로 정정해야 한다. 이번 변경에서 해당 Server 문서는 수정하지 않았다. 지급 자격·서비스 이용 권한은 토큰 전송 가능성과 별개다.
 - V1 Gateway는 `PLATFORM_MINT / MINT`만 실행한다. `USER_ESCROW / ESCROW_TRANSFER`와 알 수 없는 코드는 거절한다. 후원·예치금·환불·스테이킹·배치 Claim은 지원하지 않는다. 기존 USDC RevenueRouter·CurationVault에 BOUT 주소만 대입해서 호환된다고 취급하지 않는다.
 - `BOUTToken.mintReward`는 일회 연결된 Gateway 프록시만 호출한다. Server signer와 relayer는 토큰 직접 민팅 권한을 갖지 않는다. 누구나 유효한 Claim을 제출할 수 있지만 서명된 수취인·금액을 변경할 수 없다.
-- 지급 이후 사용자가 토큰을 전송하거나 소비해 잔액이 줄어도 Reward·Claim을 다시 열지 않는다. V1에는 공개 burn 함수가 없으며, 향후 소각을 도입하더라도 지급 권리가 되살아나지 않는다.
+- 최초 V1은 `burn`·`burnFrom`과 ERC-5805/6372 위임 투표를 포함한다. 지급 이후 사용자가 전송·소비·소각해 잔액이 줄어도 Reward·Claim을 다시 열지 않는다. `totalSupply`는 소각으로 줄지만 `totalMinted`·Gateway 소비 ID·재원 `spent`는 줄지 않는다. [소각·거버넌스 규약](bout-governance.md)을 함께 따른다.
 
 ## 2. 기존 Prisma 모델과의 연결
 
@@ -113,7 +113,7 @@ amountAtomic = product ÷ unitsToAtomicDenominator
 
 `unitsToAtomic` helper를 사용한다. JS Number·float·반올림·Prisma Decimal의 반올림에 의존하지 않는다. `Decimal(78,0)`만으로 uint256 범위나 입력 소수 금지를 보장하지 못하므로 DB 입력 전 검증한다. 중간 곱셈은 임의정밀도로 계산하고 최종 금액 범위를 검사한다.
 
-관리자는 온체인 `configureDistribution`과 `configureMintFunding`으로 atomic 단위 예산을 승인해야 한다. Token의 `issuanceLimit`, Distribution의 `cap-spent`, FundingLot의 `cap-spent`를 모두 통과해야 민팅된다. 이 한도는 DB의 COMMITTED 채무·공개 예산·source-owner 검증을 대체하지 않는다. 예산 축소·비활성화 전에는 이미 공개된 서명과 미지급 채무를 대사한다.
+관리자는 온체인 `configureDistribution`과 `configureMintFunding`으로 atomic 단위 예산을 승인해야 한다. Token의 `issuanceLimit-totalMinted`, Distribution의 `cap-spent`, FundingLot의 `cap-spent`를 모두 통과해야 민팅된다. Token ceiling은 의결권 checkpoint의 안전 한도 `MAX_VOTING_SUPPLY = 2^208-1` atomic 이하이며, 소각 후 `totalSupply`가 작아져도 누적 민팅 여유를 계산할 때 supply를 사용하지 않는다. 이 한도는 DB의 COMMITTED 채무·공개 예산·source-owner 검증을 대체하지 않는다. 예산 축소·비활성화 전에는 이미 공개된 서명과 미지급 채무를 대사한다.
 
 계약은 FundingLot cap들의 합이 Distribution cap 이내인지, Distribution cap들의 합이 Token ceiling 이내인지까지 강제하지 않는다. 실제 지급은 매번 세 누적 지출 상한으로 제한되지만, 초과 배정된 여러 권한의 지급 가능성이 모두 보장되지는 않는다. Server는 Season/Participant·Lot·Reward·Leg·Claim의 고정 잠금 아래 AVAILABLE/RESERVED/COMMITTED/PAID와 공개 서명까지 포함한 배정 합계를 검증해야 한다. mutable `issuanceLimit`을 변경 불가능한 고정 총발행량으로 사용자에게 표시하지 않는다.
 
@@ -178,3 +178,13 @@ Server 연동 인수 시 다음을 검증한다.
 - 자유 전송된 토큰 잔액을 최초 보상 금액이나 미청구 권리로 오인하지 않는 화면·API.
 
 온체인 계약은 실제 평가 결과와 수혜자의 업무상 정당성을 독립적으로 검증하지 않는다. Signer가 같은 보상에 다른 ID를 허위 발급하면 ID별 중복 방지만으로는 이를 알아낼 수 없다. 지급 ID 생성 규약·Server source-owner 검증·관리자 승인 예산·감사·대사를 함께 적용한다.
+
+## 11. 소각·투표 이력의 후속 projection
+
+`Transfer(holder, address(0), amount)`는 소각이다. 일반 전송과 구분해 current token supply·holder balance projection에 반영하되 기존 Reward·Claim·PAID 분개를 되돌리거나 발행 예산을 RELEASED로 이동하지 않는다. 소각은 후원 환불이나 미지급 권리의 복구가 아니다. `totalSupply <= totalMinted`가 정상이며 그 차이를 지급 유실로 취급하지 않는다. Gateway·권한·영수증 대사는 누적 `totalMinted` 및 소비 이력을 사용한다.
+
+위임과 투표는 별도 후속 서비스다. `delegates`, `getVotes`, `getPastVotes`, `getPastTotalSupply`, Governor proposal snapshot·deadline·state를 정확한 체인과 주소에서 조회한다. 잔액이나 DB Reward 점수를 의결권으로 대체하지 않는다. holder는 self-delegate 또는 다른 대표자 위임을 해야 현재 votes가 생기며 미위임 공급도 snapshot quorum의 분모에 포함된다.
+
+Permit와 `delegateBySig`가 같은 holder별 순차 nonce를 소비하므로 서명 요청별로 현재 `nonces(holder)`를 다시 읽고 병렬 발급 충돌을 관리한다. EIP-3009와 Claim nonce 규칙은 그대로 유지한다. 위임 서명은 사용자 청구 동의나 Claim signer 권한이 아니다.
+
+`DelegateChanged`, `DelegateVotesChanged`, Governor proposal/vote, Timelock queue/execute 및 소유권 변경 이력도 canonical inclusion·finality·reorg를 처리해야 한다. 투표 집계는 Governor의 역사 snapshot을 따르고, 사용자 화면의 편의 cache가 온체인 결과를 덮어쓰지 않게 한다. Token/Gateway owner가 bootstrap admin에서 Timelock으로 전환되면 승인된 실행 증거로 운영 manifest를 명시적으로 인수하며 단순히 현재 owner를 읽어 자동 신뢰하지 않는다. 이번 작업에서 Server의 API·DB·인덱서나 투표 UI를 구현한 것은 아니다.

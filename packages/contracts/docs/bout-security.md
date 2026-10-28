@@ -1,13 +1,13 @@
 # BOUT 보안·운영 불변식
 
-대상은 [BOUTToken](../contracts/BOUTToken.sol), [서명 전송 확장](../contracts/extensions/ERC20AuthorizationUpgradeable.sol), [RewardClaimGateway](../contracts/RewardClaimGateway.sol) V1이다. 이 문서는 구현의 신뢰 경계와 운영 조건을 명시한다. 외부 보안 감사 보고서가 아니며 Server 지급 서비스 구현·실제 배포는 이번 범위에 포함하지 않는다. [Server 연동 규약](bout-server-integration.md)과 [배포 가이드](bout-deployment.md)를 함께 사용한다.
+대상은 [BOUTToken](../contracts/BOUTToken.sol), [서명 전송 확장](../contracts/extensions/ERC20AuthorizationUpgradeable.sol), [RewardClaimGateway](../contracts/RewardClaimGateway.sol)의 최초 V1과 선택적으로 연결하는 Governor·Timelock이다. 이 문서는 구현의 신뢰 경계와 운영 조건을 명시한다. 외부 보안 감사 보고서가 아니며 Server 지급 서비스 구현·실제 배포는 이번 범위에 포함하지 않는다. [Server 연동 규약](bout-server-integration.md)과 [배포 가이드](bout-deployment.md)를 함께 사용한다.
 
 ## 1. 지급 불변식
 
 1. 한 `(rewardId, environment)`의 영구 지급 ID는 지갑·금액·nonce·revision·재원·chain·배포 주소가 바뀌어도 같다. `claimId32 = payoutId32`를 강제한다.
 2. Gateway의 `consumedClaimId[id]`는 전역 영구 기록이다. distribution·signer·nonce·지급 방식마다 소비 영역을 나누지 않는다. TESTNET/MAINNET의 별도 허용 권리는 처음 ID 생성 단계에서만 구분한다.
 3. 검증·ID 소비·authorization nonce 소비·예산 차감·민팅·`ClaimPaid`는 한 온체인 transaction이다. 실패하면 모두 rollback된다. Gateway는 재진입을 차단한다.
-4. 취소·revision 증가·signer 회전·정지·예산 변경은 소비된 Claim을 다시 열지 않는다. 사용자의 잔액 감소·전송·향후 소각도 새 보상 권리를 만들지 않는다.
+4. 취소·revision 증가·signer 회전·정지·예산 변경은 소비된 Claim을 다시 열지 않는다. 사용자의 잔액 감소·전송·공개 소각도 새 보상 권리를 만들지 않는다.
 5. V1은 PLATFORM_MINT/MINT만 실행한다. escrow나 알 수 없는 지급 방식을 mint로 보충하지 않는다.
 6. Token `totalMinted`, Distribution `spent`, FundingLot `spent`는 성공 지급으로만 누적된다. 예산 변경이나 비활성화·재활성화 때 0으로 초기화하지 않는다.
 
@@ -20,44 +20,49 @@
 | Guardian            | 해당 계약 긴급 정지; Gateway에서는 authorization 취소·Claim revision 증가·전체 epoch 무효화                                 | 정지 해제, 예산 증액, signer 선택, 업그레이드 |
 | Claim signer        | 현재 epoch의 정확한 EIP-712 권한 서명                                                                                       | cap 변경·업그레이드·토큰 직접 mint            |
 | Relayer·일반 제출자 | 서명된 Claim 제출·가스 지불                                                                                                 | 수취인·금액·재원·ID 변조·무서명 mint          |
-| Token holder        | 자유 transfer·approve·Permit·EIP-3009, 자신의 전송 authorization 취소 서명                                                  | 보상 재발급·mint                              |
+| Token holder        | 자유 전송·소각, allowance 내 burnFrom, Permit·EIP-3009, 위임·역사 의결권 조회                                               | 보상 재발급·mint                              |
 
-운영 owner는 별도 멀티시그로 구성하고 signer·relayer·guardian의 비밀키와 분리한다. 초기 배포자의 임시 소유권은 최종 owner의 `acceptOwnership()`가 온체인 완료되어야 이전된 것이다. pending owner만 보고 인수를 완료 처리하지 않는다.
+최초 bootstrap owner는 별도 멀티시그로 구성하고 signer·relayer·guardian의 비밀키와 분리한다. 보유자 거버넌스 인수 이후 owner는 Governor가 실행하는 Timelock이다. Token에 투표 메서드가 있다는 사실만으로 owner 권한이 자동 이전되지는 않는다. 초기 배포자의 임시 소유권은 최종 owner의 `acceptOwnership()`가 온체인 완료되어야 이전된 것이다. pending owner만 보고 인수를 완료 처리하지 않는다.
 
 GIWA 배포 준비 스크립트는 deployer·최종 admin·guardian·signer 네 주소가 서로 다름을 검사한다. 로컬 검증은 역할 중복을 허용해 인수·예외 경로를 테스트할 수 있다. 주소에 contract code가 존재하는지로 멀티시그 안전성을 증명하지 않으며, 멀티시그 구성·서명자 독립성·인수 절차는 운영자가 별도로 확인한다.
 
-계약은 DB 보상 사실이나 사용자 귀속을 독립적으로 알 수 없다. Signer의 유효한 승인에 의존한다. Signer 침해 시 공격자가 다른 지급 ID로 허위 보상을 승인할 수 있으며, 별도 owner가 승인한 Distribution·FundingLot cap과 Token issuanceLimit이 피해 범위를 제한한다. 온체인 예산은 Server의 COMMITTED 채무·source-owner 검증을 대체하지 않는다.
+계약은 DB 보상 사실이나 사용자 귀속을 독립적으로 알 수 없다. Signer의 유효한 승인에 의존한다. Signer 침해 시 공격자가 다른 지급 ID로 허위 보상을 승인할 수 있으며, 별도 owner가 승인한 Distribution·FundingLot cap과 Token issuanceLimit은 **현재 설정에서의 직접 민팅량**을 제한한다. 발행한 BOUT를 위임하면 미래 거버넌스 의결권이 되므로, 이 한도를 signer 침해에 따른 후속 거버넌스 장악까지 포함한 영구적인 총피해 한도로 표현하지 않는다. 온체인 예산은 Server의 COMMITTED 채무·source-owner 검증을 대체하지 않는다.
 
 멀티시그 owner도 업그레이드 권한을 통해 실행 로직을 변경할 수 있다. V1의 민팅·소비 불변식이 악의적인 upgrader까지 강제로 제한한다고 주장하지 않는다. 예산 증액·업그레이드·signer 교체는 검토·공개 기록·권한 분리·모니터링을 적용한다. Guardian 침해는 지급 중단이나 서명 무효화로 가용성을 해칠 수 있지만 스스로 새로운 지급 권한이나 예산을 만들 수 없다.
 
-## 3. 서명과 세 종류의 재사용 방지
+## 3. 서명과 재사용 방지 영역
 
-| 영역            | 도메인·재사용 방지                                                                                         | 취소 의미                                                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| ERC-2612 Permit | `BOUT / 1 / chainId / token proxy`, holder별 순차 `nonces(owner)`                                          | allowance 변경. Permit 자체가 지급·수취인 동의를 뜻하지 않는다.                                                            |
-| EIP-3009        | 같은 Token 도메인, `(authorizer, bytes32 nonce)`                                                           | `cancelAuthorization` 서명이 사용·취소 공통 상태를 소비한다. `authorizationState=true`는 전송 성공과 취소를 모두 포함한다. |
-| Reward Claim    | `BoutletRewardClaim / 1 / chainId / Gateway proxy`, 별도 nonce·최소 revision·signer epoch 및 영구 claim ID | Gateway의 취소·revision·epoch 변경은 지급 소비와 별도이며 토큰 EIP-3009 취소와 무관하다.                                   |
+| 영역               | 도메인·재사용 방지                                                                                         | 취소 의미                                                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| ERC-2612 Permit    | `BOUT / 1 / chainId / token proxy`, holder별 순차 `nonces(owner)`                                          | allowance 변경. Permit 자체가 지급·수취인 동의를 뜻하지 않는다.                                                            |
+| 위임 delegateBySig | Token 도메인, **Permit와 같은 holder별 순차 nonce**                                                        | EOA 서명 위임. 실행된 nonce의 Permit·위임을 다시 사용할 수 없다.                                                           |
+| EIP-3009           | 같은 Token 도메인, `(authorizer, bytes32 nonce)`                                                           | `cancelAuthorization` 서명이 사용·취소 공통 상태를 소비한다. `authorizationState=true`는 전송 성공과 취소를 모두 포함한다. |
+| Reward Claim       | `BoutletRewardClaim / 1 / chainId / Gateway proxy`, 별도 nonce·최소 revision·signer epoch 및 영구 claim ID | Gateway의 취소·revision·epoch 변경은 지급 소비와 별도이며 토큰 EIP-3009 취소와 무관하다.                                   |
 
-표준 Permit `v/r/s`는 OpenZeppelin ERC-2612 EOA 검증을 사용한다. `bytes` 오버로드는 같은 Permit typehash·도메인·순차 nonce를 공유하며 EOA와 ERC-1271을 지원한다. 두 진입점에서 같은 Permit을 두 번 사용할 수 없다. EIP-3009의 `v/r/s`·`bytes` 진입점은 같은 authorization 상태를 공유한다. low-s 및 EOA 서명 검증과 ERC-1271 magic value 확인은 OpenZeppelin SignatureChecker를 사용한다.
+표준 Permit `v/r/s`는 OpenZeppelin ERC-2612 EOA 검증을 사용한다. `bytes` 오버로드는 같은 Permit typehash·도메인·순차 nonce를 공유하며 EOA와 ERC-1271을 지원한다. 두 진입점과 `delegateBySig`는 하나의 순차 nonce를 공유하므로 같은 nonce의 Permit·위임을 중복 실행할 수 없다. 표준 delegateBySig는 EOA용이며 ERC-1271 holder는 스마트계정의 직접 `delegate` 실행 경로를 사용한다. EIP-3009의 `v/r/s`·`bytes` 진입점은 같은 authorization 상태를 공유한다. low-s 및 EOA 서명 검증과 ERC-1271 magic value 확인은 OpenZeppelin SignatureChecker를 사용한다.
 
 Claim의 platform signer도 EOA 또는 배포된 ERC-1271 계약을 사용할 수 있다. 이것은 **수취인의 지갑 소유·청구 동의**를 검증하는 기능이 아니다. Recipient의 인증·소유 snapshot·청구 의도는 Server가 별도로 확인한다. 미배포 스마트계정·ERC-6492 검증은 이 계약의 지원 범위가 아니다. ERC-1271의 현재 검증 결과는 시간에 따라 바뀔 수 있으므로 이미 성공한 과거 지급을 최신 결과로 부인하지 않는다. [ERC-1271](https://eips.ethereum.org/EIPS/eip-1271)
 
-Claim의 유효 시간은 inclusive `validAfter <= now <= deadline`, EIP-3009는 strict `validAfter < now < validBefore`, Permit은 `now <= deadline`이다. Claim과 EIP-3009 모두 시작이 종료보다 작아야 한다. 다른 chain·proxy·도메인·typehash의 서명은 허용하지 않는다. [ERC-2612](https://eips.ethereum.org/EIPS/eip-2612), [EIP-3009](https://eips.ethereum.org/EIPS/eip-3009)
+Governor의 `castVoteBySig`는 또 다른 도메인 `Boutlet Governor / 1 / chainId / Governor 주소`와 자체 `nonces(voter)`를 사용한다. EOA/ERC-1271 투표 서명은 지원하지만 Token의 서명 위임·Permit nonce나 Reward Claim 권한과 공유하지 않는다. holder 연결 서명을 위임·투표의 포괄 동의로 사용하지 않는다.
+
+Claim의 유효 시간은 inclusive `validAfter <= now <= deadline`, EIP-3009는 strict `validAfter < now < validBefore`, Permit은 `now <= deadline`, `delegateBySig`는 `now <= expiry`다. 이 서명 시간은 UTC Unix seconds이고 투표 clock의 블록 번호와 다르다. Claim과 EIP-3009 모두 시작이 종료보다 작아야 한다. 다른 chain·proxy·도메인·typehash의 서명은 원래 holder의 권한으로 사용할 수 없다. 표준 delegateBySig처럼 holder를 ecrecover로 추론하는 API는 잘못된 도메인의 서명을 다른 빈 주소로 복구할 수 있으나 원래 holder의 위임·의결권·nonce를 변경하지 못한다. [ERC-2612](https://eips.ethereum.org/EIPS/eip-2612), [EIP-3009](https://eips.ethereum.org/EIPS/eip-3009)
 
 EIP-3009를 다른 계약의 입금과 함께 사용할 때는 해당 수신 계약에서 `receiveWithAuthorization`을 호출한다. 수신자와 caller 일치 검사를 유지해야 wrapper 처리 없이 서명된 전송만 먼저 실행되는 문제를 피할 수 있다. 표준 Permit·전송은 서비스별 업무 권한·환불 보장을 대신하지 않는다.
 
 ## 4. 정지·취소·회전의 운영 의미
 
-| 동작                                                 | Gateway 정지 중          | Token 정지 중                              |
-| ---------------------------------------------------- | ------------------------ | ------------------------------------------ |
-| Reward Claim                                         | 거절                     | mint 실패로 Gateway 상태·예산까지 rollback |
-| 일반 transfer·transferFrom·EIP-3009 transfer/receive | Token이 열려 있으면 가능 | 거절; 전송 nonce 소비 rollback             |
-| approve·Permit                                       | 가능                     | 가능                                       |
-| Token EIP-3009 cancelAuthorization                   | 가능                     | 가능                                       |
-| Gateway 취소·revision/epoch 무효화·상태 조회         | 가능                     | 가능                                       |
-| 예산·signer·guardian·owner의 관리 동작               | 각 권한자가 실행 가능    | 각 권한자가 실행 가능                      |
+| 동작                                                 | Gateway 정지 중          | Token 정지 중                               |
+| ---------------------------------------------------- | ------------------------ | ------------------------------------------- |
+| Reward Claim                                         | 거절                     | mint 실패로 Gateway 상태·예산까지 rollback  |
+| 일반 transfer·transferFrom·EIP-3009 transfer/receive | Token이 열려 있으면 가능 | 거절; 전송 nonce 소비 rollback              |
+| burn·burnFrom                                        | Token이 열려 있으면 가능 | 거절; allowance·의결권·공급량 차감 rollback |
+| delegate·delegateBySig·Governor 투표                 | 가능                     | 가능; 긴급 정지 중 거버넌스 복구 경로 유지  |
+| approve·Permit                                       | 가능                     | 가능                                        |
+| Token EIP-3009 cancelAuthorization                   | 가능                     | 가능                                        |
+| Gateway 취소·revision/epoch 무효화·상태 조회         | 가능                     | 가능                                        |
+| 예산·signer·guardian·owner의 관리 동작               | 각 권한자가 실행 가능    | 각 권한자가 실행 가능                       |
 
-Token은 초기 unpaused이며 공급량 0, Gateway는 초기 paused다. Claim을 멈추는 것과 사용자의 기존 토큰 전송을 멈추는 것은 다르다. 정상 운영에서 신규 지급만 중지할 때는 Gateway를 사용한다. Token 정지는 모든 전송·mint에 영향을 주는 긴급 통제다. 정지 중 approvals가 유효할 수 있으므로 해제 시 allowance가 자동 소멸했다고 가정하지 않는다.
+Token은 초기 unpaused이며 공급량 0, Gateway는 초기 paused다. Claim을 멈추는 것과 사용자의 기존 토큰 전송을 멈추는 것은 다르다. 정상 운영에서 신규 지급만 중지할 때는 Gateway를 사용한다. Token 정지는 모든 전송·mint·burn에 영향을 주는 긴급 통제다. 위임·투표·역사 조회는 이 이동 정지와 분리한다. 정지 중 approvals가 유효할 수 있으므로 해제 시 allowance가 자동 소멸했다고 가정하지 않는다.
 
 `cancelClaimAuthorization(nonce)`는 특정 미사용 nonce를 차단한다. `invalidateClaim(id, newMinimumRevision)`은 단조 증가한 최소 revision 미만을 차단한다. `invalidateAllAuthorizations()`와 `rotateSigner(newSigner)`는 매번 epoch를 증가시킨다. 동일 signer나 예전 signer를 다시 지정해도 과거 epoch 서명이 되살아나지 않는다. DB CANCELED는 이 온체인 무효화를 대신하지 않는다.
 
@@ -67,7 +72,7 @@ Token은 초기 unpaused이며 공급량 0, Gateway는 초기 paused다. Claim�
 
 V1은 Token lifetime `issuanceLimit`, Gateway Distribution cap, FundingLot cap을 모두 검사한다. 수치는 모두 atomic BOUT다. Token `setIssuanceLimit`은 `totalMinted` 아래로 낮출 수 없다. Gateway cap은 양수이며 이미 지출한 `spent`보다 작을 수 없다. Distribution의 환경과 FundingLot의 domain 연결은 최초 등록 후 바꿀 수 없다. 비활성화해도 이력·누적 지출은 남는다.
 
-이 상한은 유통 공급량이 아니라 누적 민팅의 제한이다. 향후 소각 기능을 추가해도 `totalMinted`를 감소시켜 발행 여유를 재생성하지 않는다. owner가 상한을 올릴 수 있으므로 불변의 고정 총발행량 약속으로 표현하지 않는다. 경제 정책상 고정 한도가 필요하면 별도 정책·계약 검토가 필요하다.
+이 상한은 유통 공급량이 아니라 누적 민팅의 제한이다. 최초 V1의 공개 소각도 `totalMinted`를 감소시키지 않으며 발행 여유를 재생성하지 않는다. 소각 후 정상 관계는 `totalSupply <= totalMinted <= issuanceLimit <= MAX_VOTING_SUPPLY`다. 의결권 checkpoint의 uint208 안전 한도 때문에 최초/변경 issuanceLimit은 `2^208-1` atomic을 넘을 수 없다. owner가 상한을 올릴 수 있으므로 불변의 고정 총발행량 약속으로 표현하지 않는다. 경제 정책상 고정 한도가 필요하면 별도 정책·계약 검토가 필요하다.
 
 `issuanceLimit`은 owner가 변경할 수 있는 운영상 누적 발행 ceiling이다. 이를 상수 `MAX_SUPPLY`나 변경 불가능한 tokenomics로 바꾸는 것은 별도 제품 정책 변경이다. 현 구현은 승인된 상한을 넘는 민팅을 거절하고 이미 발행한 누적량을 보존하며, 고정 총발행량 수치를 새로 약속하지 않는다.
 
@@ -106,18 +111,18 @@ GIWA의 sequencer 포함·Flashblocks·L2 N블록은 L1 finalized와 같지 않�
 
 ## 8. 검토해야 할 사고 시나리오
 
-| 시나리오                                            | 기대되는 대응                                                       |
-| --------------------------------------------------- | ------------------------------------------------------------------- |
-| 같은 Claim을 다른 nonce·금액·수취인·재원으로 재서명 | 영구 claim 소비로 추가 지급 거절                                    |
-| 서명 payload·chain·proxy 변경                       | 서명 또는 문맥 검증 실패                                            |
-| 예산 초과·Token pause·mint 실패                     | ID·nonce·spent까지 전체 rollback                                    |
-| signer key 침해                                     | Gateway 정지·epoch 무효화·키 회전·지급 대사; 승인 cap으로 피해 제한 |
-| guardian key 침해                                   | owner가 guardian 교체·정책에 따라 복구; 중단·무효화된 권한은 재검증 |
-| 지급과 취소·지갑 변경 경합                          | canonical 최종 결과 확인 후 동일 Claim 복구                         |
-| broadcast 응답 유실·process 중단                    | durable hash/nonce와 이벤트로 발견·동일 권한 재시도                 |
-| reorg·중복/충돌 이벤트                              | 모든 사실·포함 이력 보존, RECONCILING, 소비·예산·원장 대사          |
-| Gateway 재배포로 지급 이력 초기화                   | 일상 운영에서 금지; 별도 승계 프로토콜 필요                         |
-| 업그레이드 후 storage·nonce·소비 손상               | 배포 전 layout 검증·상태 보존 테스트로 차단                         |
+| 시나리오                                            | 기대되는 대응                                                                                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 같은 Claim을 다른 nonce·금액·수취인·재원으로 재서명 | 영구 claim 소비로 추가 지급 거절                                                                                                       |
+| 서명 payload·chain·proxy 변경                       | 서명 또는 문맥 검증 실패                                                                                                               |
+| 예산 초과·Token pause·mint 실패                     | ID·nonce·spent까지 전체 rollback                                                                                                       |
+| signer key 침해                                     | Gateway 정지·epoch 무효화·키 회전·지급 대사; cap은 당장의 민팅량만 제한하며 이미 발행·위임한 미래 의결권과 거버넌스 장악 가능성도 대사 |
+| guardian key 침해                                   | owner가 guardian 교체·정책에 따라 복구; 중단·무효화된 권한은 재검증                                                                    |
+| 지급과 취소·지갑 변경 경합                          | canonical 최종 결과 확인 후 동일 Claim 복구                                                                                            |
+| broadcast 응답 유실·process 중단                    | durable hash/nonce와 이벤트로 발견·동일 권한 재시도                                                                                    |
+| reorg·중복/충돌 이벤트                              | 모든 사실·포함 이력 보존, RECONCILING, 소비·예산·원장 대사                                                                             |
+| Gateway 재배포로 지급 이력 초기화                   | 일상 운영에서 금지; 별도 승계 프로토콜 필요                                                                                            |
+| 업그레이드 후 storage·nonce·소비 손상               | 배포 전 layout 검증·상태 보존 테스트로 차단                                                                                            |
 
 ## 9. 검토 항목의 판정과 반영
 
@@ -126,7 +131,7 @@ GIWA의 sequencer 포함·Flashblocks·L2 N블록은 L1 finalized와 같지 않�
 | 원본 프로젝트의 전체 테스트가 실패한다는 보고              | 원본 기준의 강제 재컴파일과 전체 테스트에서 재현되지 않았다.                                                 | 기존 baseline과 수정 후 회귀 테스트를 구분하여 실제 runner 결과로 검증한다. OP 러너 제약과 일반 로컬 EVM 테스트 결과도 구분한다.                                                                 |
 | 빈 초기화 데이터로 프록시 배포 가능                        | 고정한 OZ 5.6.1의 base constructor가 이미 거절한다. 빈 calldata가 허용된다는 전제는 해당 버전과 맞지 않는다. | 두 wrapper에도 명시적 검사를 두고, **비어 있지 않은 잘못된 selector·view 호출**까지 base delegatecall 전에 거절하도록 강화했다.                                                                  |
 | 지급 ID에 chain·Gateway가 빠져 있음                        | 영구 경제권리 규칙에 따른 의도된 설계다. 배포 식별자를 ID에 넣지 않는다.                                     | 서명 domain으로 chain·Gateway를 바인딩한다. 새 서명을 발급하는 별도 배포의 중복 지급은 Distribution 동결·소비 registry 승계가 필요하다.                                                          |
-| owner가 issuanceLimit을 바꿀 수 있음                       | 운영상 누적 발행 ceiling이며 변경 불가능한 tokenomics가 아니다.                                              | 실제 누적 발행량 아래로 낮출 수 없다. 고정 MAX_SUPPLY 수치를 새로 만들지 않고 관리 권한·정책을 명시했다.                                                                                         |
+| owner가 issuanceLimit을 바꿀 수 있음                       | 운영상 누적 발행 ceiling이며 변경 불가능한 tokenomics가 아니다.                                              | 실제 누적 발행량 아래로 낮출 수 없다. 경제 정책의 고정 총발행량을 새로 약속하지 않는다. ERC-5805 checkpoint를 위한 기술 상한 `MAX_VOTING_SUPPLY=2^208-1`은 별도로 강제한다.                      |
 | FundingLot·Distribution cap 합계가 상위 cap을 넘을 수 있음 | V1은 각 지급의 세 누적 지출 상한을 강제하며 합계 배정 제약은 구현하지 않는다.                                | 초과 민팅은 거절되지만 모든 COMMITTED 채무의 지급 가능성을 보장하지는 않는다. Server의 예약·배정 합계·공개 권한 대사가 필요하다.                                                                 |
 | 자유 전송과 기존 Server whitelist 전제 불일치              | 사용자가 자유 전송 ERC-20으로 확정한 정책을 따른다.                                                          | Token은 주소 whitelist를 두지 않는다. 기존 Server 문서의 전송 제한 전제 정정은 후속 연동 작업이며 이번에 Server 파일을 수정하지 않았다.                                                          |
 | GIWA 운영 역할 중복                                        | 배포 준비 정책을 강화했다.                                                                                   | deployer·admin·guardian·signer의 pairwise 중복을 거절한다. 멀티시그 구현의 안전성을 스크립트가 인증한다고 표현하지 않는다.                                                                       |
@@ -136,3 +141,16 @@ GIWA의 sequencer 포함·Flashblocks·L2 N블록은 L1 finalized와 같지 않�
 | 다른 manifest 경로로 우연히 새 GIWA 배포를 시작함          | canonical GIWA 경로를 contracts package에 고정했다.                                                          | 다른 resolve 경로의 override를 거절한다. 파일 삭제·다른 checkout·기기의 새 배포는 이 방어 범위 밖이며 registry 승계·Server 동결 절차가 필요하다.                                                 |
 
 검토 반영을 외부 감사 완료나 메인넷 출시 승인으로 표현하지 않는다. 실제 검증 명령과 실행 환경은 [배포 가이드](bout-deployment.md)에 기록한다.
+
+## 10. 최초 V1의 소각과 보유자 거버넌스
+
+- `burn`은 caller 자신, `burnFrom`은 허용된 allowance 안의 holder 잔액만 파괴한다. owner·guardian에게 승인 없는 임의 사용자 소각 함수는 없다. 소각도 `_update`의 pause 검사와 ERC-5805 checkpoint를 거친다.
+- 소각은 current supply와 위임 의결권을 줄이지만 lifetime `totalMinted`, Claim 소비 기록, 재원 `spent`를 줄이지 않는다. supply 감소를 민팅 예산 복구·Reward 재개로 해석하지 않는다.
+- 의결권은 기본적으로 자동 위임되지 않는다. delegate/self-delegate, mint·transfer·burn 이력과 과거 블록 끝의 checkpoint로 결정된다. Permit·서명 위임은 순차 nonce를 공유하며 EIP-3009/Claim 영역과 분리한다.
+- Governor는 현재 balance가 아니라 제안 snapshot의 `getPastVotes` 및 `getPastTotalSupply`를 사용한다. 이후 소각·민팅으로 진행 중 제안의 quorum을 바꾸지 못한다. 같은 블록 flash loan·중복 전송 투표 방어를 snapshot을 가로지르는 대출·표 매수까지 차단하는 보장으로 표현하지 않는다.
+- 승인된 잔여 민팅 예산은 동시에 **추가로 만들 수 있는 미래 의결권의 원천**이다. signer 침해로 공격자에게 집중 발행하고 위임한 수량이 다음 snapshot에서 충분한 투표 영향력을 가지면, Timelock owner 인수 이후의 cap 증액·signer 변경·UUPS 업그레이드까지 제안·투표로 통제할 수 있다. 현재 cap의 직접 민팅 제한을 거버넌스 장악 이후에도 유지되는 총피해 상한으로 해석하지 않는다. 초기 분배·현재 실제 위임/참여·잔여 발행 예산·threshold·quorum·지연 설정의 상호작용을 인수 전에 검토해야 한다.
+- Governor/Timelock에는 투표 없이 owner가 즉시 실행하는 관리 키를 남기지 않는다. atomic bootstrap 후 Governor만 proposer/canceller이고 Timelock 자신만 admin이다. zero-address executor는 승인·지연 완료 작업의 실행을 개방할 뿐 schedule 권한이 아니다.
+- Token/Gateway의 최종 owner를 Timelock으로 연결하기 전에는 bootstrap multisig 관리권과 투표 기능을 구분한다. 공급량 0에서 바로 owner를 넘겨 초기 발행·제안이 영구 봉쇄되지 않도록 초기 Claim·위임·과거 투표권·실제 quorum을 준비한 뒤 별도 인수 제안을 통과시킨다.
+- 보유자 거버넌스가 합법적으로 통과시킨 상한 증액·UUPS 업그레이드도 강한 관리 권한이다. 배포한 비업그레이드 Governor의 Timelock/설정 변경은 거버넌스 실행과 별도 기준 인수가 필요하다. 악의적인 다수나 권한 인수를 막는다는 주장을 하지 않는다.
+
+정확한 API·clock·부트스트랩과 소유권 인수 절차는 [소각·거버넌스 가이드](bout-governance.md)를 따른다.

@@ -35,7 +35,11 @@
     "contracts:bout:smoke:giwa": "yarn workspace contracts bout:smoke:giwa",
     "contracts:bout:prepare-upgrade:local": "yarn workspace contracts bout:prepare-upgrade:local",
     "contracts:bout:prepare-upgrade:giwa": "yarn workspace contracts bout:prepare-upgrade:giwa",
-    "contracts:bout:export": "yarn workspace contracts bout:export"
+    "contracts:bout:export": "yarn workspace contracts bout:export",
+    "contracts:deploy:bout:governance:local": "yarn workspace contracts deploy:bout:governance:local",
+    "contracts:deploy:bout:governance:giwa": "yarn workspace contracts deploy:bout:governance:giwa",
+    "contracts:bout:governance:handoff:local": "yarn workspace contracts bout:governance:handoff:local",
+    "contracts:bout:governance:handoff:giwa": "yarn workspace contracts bout:governance:handoff:giwa"
   },
   "workspaces": [
     "packages/*"

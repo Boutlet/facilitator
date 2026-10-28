@@ -20,7 +20,13 @@ import {
 // Offline integration bundle: ABI, portable viem helper and fixed protocol vectors.
 const destination = resolve('bundle/bout');
 await mkdir(destination, { recursive: true });
-for (const name of ['BOUTToken', 'RewardClaimGateway'] as const) {
+for (const name of [
+  'BOUTToken',
+  'RewardClaimGateway',
+  'BOUTGovernor',
+  'BOUTTimelock',
+  'BOUTGovernanceBootstrap',
+] as const) {
   await writeFile(
     resolve(destination, `${name}.abi.json`),
     `${stringify((await artifacts.readArtifact(name)).abi)}\n`,

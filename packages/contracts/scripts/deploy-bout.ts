@@ -37,6 +37,8 @@ const config = {
   signer: address(requiredEnv('BOUT_CLAIM_SIGNER_ADDRESS')),
   issuanceLimit: uint256(requiredEnv('BOUT_ISSUANCE_LIMIT_ATOMIC')).toString(),
 };
+if (BigInt(config.issuanceLimit) > (1n << 208n) - 1n)
+  throw new Error('BOUT issuance limit exceeds the ERC20Votes uint208 safety limit');
 if (config.issuanceLimit === '0')
   throw new Error('An explicit positive cumulative issuance limit is required');
 await withManifestLock(context.manifestPath, async () => {
