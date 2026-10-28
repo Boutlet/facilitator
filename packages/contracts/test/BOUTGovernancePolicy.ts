@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  assessGovernanceHandoffMintRisk,
   governanceConfig,
   governanceConfigHash,
   validateGovernanceCapacity,
@@ -94,5 +95,110 @@ describe('BOUT governance deployment policy', () => {
         key,
       );
     }
+  });
+});
+
+describe('BOUT governance handoff remaining issuance assessment', () => {
+  const initial = {
+    pastSupply: 100n,
+    currentSupply: 100n,
+    totalMinted: 100n,
+    issuanceLimit: 150n,
+    pastTrustedVotes: 80n,
+    currentTrustedVotes: 80n,
+  };
+
+  it('blocks a coalition that meets current proposal/quorum needs but can be outvoted by future issuance', () => {
+    const risk = assessGovernanceHandoffMintRisk({
+      ...initial,
+      issuanceLimit: 1000n,
+      pastTrustedVotes: 100n,
+      currentTrustedVotes: 100n,
+    });
+    assert.equal(risk.remainingIssuance, 900n);
+    assert.equal(risk.maxFutureSupply, 1000n);
+    assert.equal(risk.majorityRequired, 501n);
+    assert.equal(risk.hasDefensiveMajority, false);
+  });
+
+  it('requires strictly more than half including a tie at the exact boundary', () => {
+    const tie = { ...initial, issuanceLimit: 160n };
+    assert.equal(assessGovernanceHandoffMintRisk(tie).hasDefensiveMajority, false);
+    const majority = assessGovernanceHandoffMintRisk({
+      ...tie,
+      issuanceLimit: 159n,
+    });
+    assert.equal(majority.majorityRequired, 80n);
+    assert.equal(majority.hasDefensiveMajority, true);
+  });
+
+  it('counts all other existing supply against the declared voters even with no mint headroom', () => {
+    const risk = assessGovernanceHandoffMintRisk({
+      ...initial,
+      issuanceLimit: 100n,
+      pastTrustedVotes: 49n,
+      currentTrustedVotes: 49n,
+    });
+    assert.equal(risk.remainingIssuance, 0n);
+    assert.equal(risk.hasDefensiveMajority, false);
+  });
+
+  it('uses the smaller of current and past votes after a transfer or redelegation', () => {
+    for (const votes of [
+      { pastTrustedVotes: 80n, currentTrustedVotes: 10n },
+      { pastTrustedVotes: 10n, currentTrustedVotes: 80n },
+    ]) {
+      const risk = assessGovernanceHandoffMintRisk({ ...initial, ...votes });
+      assert.equal(risk.assessedTrustedVotes, 10n);
+      assert.equal(risk.hasDefensiveMajority, false);
+    }
+  });
+
+  it('does not reopen burned lifetime issuance while reflecting the smaller current supply', () => {
+    const risk = assessGovernanceHandoffMintRisk({
+      ...initial,
+      currentSupply: 80n,
+      currentTrustedVotes: 80n,
+    });
+    assert.equal(risk.remainingIssuance, 50n);
+    assert.equal(risk.maxFutureSupply, 130n);
+    assert.equal(risk.majorityRequired, 66n);
+    assert.equal(risk.hasDefensiveMajority, true);
+  });
+
+  it('uses exact atomic integer arithmetic beyond JavaScript safe integers', () => {
+    const scale = 10n ** 36n;
+    const risk = assessGovernanceHandoffMintRisk({
+      pastSupply: scale,
+      currentSupply: scale,
+      totalMinted: scale,
+      issuanceLimit: 2n * scale - 1n,
+      pastTrustedVotes: scale,
+      currentTrustedVotes: scale,
+    });
+    assert.equal(risk.majorityRequired, scale);
+    assert.equal(risk.hasDefensiveMajority, true);
+    assert.equal(
+      assessGovernanceHandoffMintRisk({
+        pastSupply: scale,
+        currentSupply: scale,
+        totalMinted: scale,
+        issuanceLimit: 2n * scale,
+        pastTrustedVotes: scale,
+        currentTrustedVotes: scale,
+      }).hasDefensiveMajority,
+      false,
+    );
+  });
+
+  it('rejects inconsistent or negative supply and voting observations', () => {
+    for (const invalid of [
+      { totalMinted: 99n },
+      { issuanceLimit: 99n },
+      { pastTrustedVotes: 101n },
+      { currentTrustedVotes: 101n },
+      { currentSupply: -1n },
+    ])
+      assert.throws(() => assessGovernanceHandoffMintRisk({ ...initial, ...invalid }));
   });
 });

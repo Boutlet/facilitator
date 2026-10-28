@@ -85,6 +85,54 @@ export function validateGovernanceCapacity(
     throw new Error('Governance delay exceeds its clock range');
 }
 
+/**
+ * Handoff preflight, assuming every declared voter remains trusted and votes.
+ * All other existing supply and the complete remaining lifetime issuance are
+ * conservatively assigned to an opposing coalition, irrespective of currently
+ * configured funding budgets. This is not an on-chain restriction on proposals.
+ */
+export function assessGovernanceHandoffMintRisk(input: {
+  pastSupply: bigint;
+  currentSupply: bigint;
+  totalMinted: bigint;
+  issuanceLimit: bigint;
+  pastTrustedVotes: bigint;
+  currentTrustedVotes: bigint;
+}) {
+  const {
+    pastSupply,
+    currentSupply,
+    totalMinted,
+    issuanceLimit,
+    pastTrustedVotes,
+    currentTrustedVotes,
+  } = input;
+  if (
+    Object.values(input).some((value) => value < 0n) ||
+    currentSupply > totalMinted ||
+    totalMinted > issuanceLimit ||
+    pastTrustedVotes > pastSupply ||
+    currentTrustedVotes > currentSupply
+  )
+    throw new Error('Invalid governance handoff supply/voting bounds');
+  const remainingIssuance = issuanceLimit - totalMinted;
+  const maxFutureSupply = currentSupply + remainingIssuance;
+  const assessedTrustedVotes =
+    pastTrustedVotes < currentTrustedVotes ? pastTrustedVotes : currentTrustedVotes;
+  const majorityRequired = maxFutureSupply / 2n + 1n;
+  return {
+    remainingIssuance,
+    maxFutureSupply,
+    pastTrustedVotes,
+    currentTrustedVotes,
+    assessedTrustedVotes,
+    majorityRequired,
+    hasDefensiveMajority: assessedTrustedVotes >= majorityRequired,
+    riskPolicy:
+      'Declared voters must retain a strict majority against all other supply and all remaining issuance; their continued trust and actual voting are required.',
+  };
+}
+
 export function governanceManifestPath(context: BOUTContext): string {
   const canonical = resolve(
     import.meta.dirname,
@@ -183,7 +231,9 @@ export async function attachedGovernance(
     throw new Error('No matching governance manifest');
   for (const record of [manifest.bootstrap, manifest.governor, manifest.timelock]) {
     if (!record?.runtimeCodeHash) throw new Error('Governance deployment is incomplete');
-    const code = await context.publicClient.getCode({ address: record.address });
+    const code = await context.publicClient.getCode({
+      address: record.address,
+    });
     if (!code || keccak256(code) !== record.runtimeCodeHash)
       throw new Error(`Governance runtime changed: ${record.address}`);
   }
@@ -234,17 +284,23 @@ export async function attachedGovernance(
     timelock.read.EXECUTOR_ROLE(),
   ]);
   if (
-    !(await timelock.read.hasRole([adminRole, timelock.address])) ||
-    !(await timelock.read.hasRole([proposerRole, governor.address])) ||
-    !(await timelock.read.hasRole([cancelRole, governor.address])) ||
-    !(await timelock.read.hasRole([executorRole, zeroAddress]))
+    !(await timelock.read.governanceSealed()) ||
+    !same(await timelock.read.governanceGovernor(), governor.address)
   )
-    throw new Error('Governance timelock roles are not ready');
-  for (const role of [adminRole, proposerRole, cancelRole]) {
-    for (const account of [manifest.deployer, manifest.bootstrap!.address]) {
-      if (await timelock.read.hasRole([role, account]))
-        throw new Error('Bootstrap account still has privileged timelock rights');
-    }
+    throw new Error('Governance timelock is not sealed to the approved Governor');
+  for (const [role, member] of [
+    [adminRole, timelock.address],
+    [proposerRole, governor.address],
+    [cancelRole, governor.address],
+    [executorRole, zeroAddress],
+  ] as const) {
+    if (
+      (await timelock.read.getRoleMemberCount([role])) !== 1n ||
+      !same(await timelock.read.getRoleMember([role, 0n]), member)
+    )
+      throw new Error(
+        'Governance timelock role membership differs from its exclusive policy',
+      );
   }
   return { manifest, path, bootstrap, governor, timelock };
 }

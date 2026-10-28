@@ -43,6 +43,8 @@ contract BOUTGovernanceBootstrapTest is Test {
         assertEq(address(governor.token()), address(token));
         assertEq(governor.timelock(), address(timelock));
         assertEq(timelock.getMinDelay(), TIMELOCK_DELAY);
+        assertTrue(timelock.governanceSealed());
+        assertEq(timelock.governanceGovernor(), address(governor));
         assertEq(governor.votingDelay(), VOTING_DELAY);
         assertEq(governor.votingPeriod(), VOTING_PERIOD);
         assertEq(governor.proposalThreshold(), THRESHOLD);
@@ -58,6 +60,10 @@ contract BOUTGovernanceBootstrapTest is Test {
     function test_OnlyGovernorReceivesSchedulingAndCancellationRoles() public view {
         bytes32 proposer = timelock.PROPOSER_ROLE();
         bytes32 canceller = timelock.CANCELLER_ROLE();
+        assertEq(timelock.getRoleMemberCount(proposer), 1);
+        assertEq(timelock.getRoleMemberCount(canceller), 1);
+        assertEq(timelock.getRoleMember(proposer, 0), address(governor));
+        assertEq(timelock.getRoleMember(canceller, 0), address(governor));
         assertTrue(timelock.hasRole(proposer, address(governor)));
         assertTrue(timelock.hasRole(canceller, address(governor)));
 
@@ -70,6 +76,10 @@ contract BOUTGovernanceBootstrapTest is Test {
 
     function test_BootstrapAndDeployerRetainNoAdminRole() public view {
         bytes32 admin = timelock.DEFAULT_ADMIN_ROLE();
+        assertEq(timelock.getRoleMemberCount(admin), 1);
+        assertEq(timelock.getRoleMemberCount(timelock.EXECUTOR_ROLE()), 1);
+        assertEq(timelock.getRoleMember(admin, 0), address(timelock));
+        assertEq(timelock.getRoleMember(timelock.EXECUTOR_ROLE(), 0), address(0));
         assertTrue(timelock.hasRole(admin, address(timelock)));
         assertFalse(timelock.hasRole(admin, address(bootstrap)));
         assertFalse(timelock.hasRole(admin, address(this)));
@@ -91,6 +101,70 @@ contract BOUTGovernanceBootstrapTest is Test {
         vm.prank(address(bootstrap));
         vm.expectRevert();
         timelock.schedule(address(token), 0, bytes(""), bytes32(0), bytes32(0), TIMELOCK_DELAY);
+    }
+
+    function test_SealingRejectsAnAdditionalProposerCancellerAdminOrExecutor() public {
+        for (uint256 i; i < 4; ++i) {
+            BOUTTimelock fresh = new BOUTTimelock(TIMELOCK_DELAY, address(this));
+            fresh.grantRole(fresh.PROPOSER_ROLE(), address(governor));
+            fresh.grantRole(fresh.CANCELLER_ROLE(), address(governor));
+            bytes32[4] memory roles = [
+                fresh.PROPOSER_ROLE(), fresh.CANCELLER_ROLE(),
+                fresh.DEFAULT_ADMIN_ROLE(), fresh.EXECUTOR_ROLE()
+            ];
+            fresh.grantRole(roles[i], attacker);
+            vm.expectRevert(BOUTTimelock.InvalidGovernanceRoles.selector);
+            fresh.sealGovernance(address(governor));
+            assertFalse(fresh.governanceSealed());
+            assertTrue(fresh.hasRole(fresh.DEFAULT_ADMIN_ROLE(), address(this)));
+            fresh.revokeRole(roles[i], attacker);
+            fresh.sealGovernance(address(governor));
+            assertTrue(fresh.governanceSealed());
+            assertEq(fresh.getRoleMemberCount(fresh.DEFAULT_ADMIN_ROLE()), 1);
+        }
+    }
+
+    function test_TemporarySetupProposerCannotLeaveAnyPrequeuedOperations() public {
+        BOUTTimelock fresh = new BOUTTimelock(TIMELOCK_DELAY, address(this));
+        bytes32 proposer = fresh.PROPOSER_ROLE();
+        fresh.grantRole(proposer, attacker);
+        bytes memory payload = abi.encodeCall(BOUTToken.setGuardian, (attacker));
+        bytes32 salt = keccak256("hidden pre-seal operation");
+        vm.prank(attacker);
+        vm.expectRevert(BOUTTimelock.GovernanceNotSealed.selector);
+        fresh.schedule(address(token), 0, payload, bytes32(0), salt, TIMELOCK_DELAY);
+
+        address[] memory targets = new address[](1);
+        targets[0] = address(token);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory payloads = new bytes[](1);
+        payloads[0] = payload;
+        vm.prank(attacker);
+        vm.expectRevert(BOUTTimelock.GovernanceNotSealed.selector);
+        fresh.scheduleBatch(targets, values, payloads, bytes32(0), salt, TIMELOCK_DELAY);
+
+        fresh.revokeRole(proposer, attacker);
+        fresh.grantRole(proposer, address(governor));
+        fresh.grantRole(fresh.CANCELLER_ROLE(), address(governor));
+        fresh.sealGovernance(address(governor));
+        assertFalse(fresh.isOperation(fresh.hashOperation(address(token), 0, payload, bytes32(0), salt)));
+        assertFalse(fresh.isOperation(fresh.hashOperationBatch(targets, values, payloads, bytes32(0), salt)));
+    }
+
+    function test_SealingRequiresAGovernorContractAndBothExclusiveRoles() public {
+        BOUTTimelock fresh = new BOUTTimelock(TIMELOCK_DELAY, address(this));
+        vm.expectRevert(BOUTTimelock.InvalidGovernanceRoles.selector);
+        fresh.sealGovernance(address(governor));
+        fresh.grantRole(fresh.PROPOSER_ROLE(), address(governor));
+        vm.expectRevert(BOUTTimelock.InvalidGovernanceRoles.selector);
+        fresh.sealGovernance(address(governor));
+        fresh.grantRole(fresh.CANCELLER_ROLE(), address(governor));
+        vm.prank(attacker);
+        vm.expectRevert();
+        fresh.sealGovernance(address(governor));
+        fresh.sealGovernance(address(governor));
+        vm.expectRevert();
+        fresh.sealGovernance(address(governor));
     }
 
     function test_BootstrapRuntimeHasNoArbitraryCallOrMutableSetupEntryPoint() public {

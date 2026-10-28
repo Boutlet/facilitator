@@ -62,7 +62,7 @@ EIP-3009를 다른 계약의 입금과 함께 사용할 때는 해당 수신 계
 | Gateway 취소·revision/epoch 무효화·상태 조회         | 가능                     | 가능                                        |
 | 예산·signer·guardian·owner의 관리 동작               | 각 권한자가 실행 가능    | 각 권한자가 실행 가능                       |
 
-Token은 초기 unpaused이며 공급량 0, Gateway는 초기 paused다. Claim을 멈추는 것과 사용자의 기존 토큰 전송을 멈추는 것은 다르다. 정상 운영에서 신규 지급만 중지할 때는 Gateway를 사용한다. Token 정지는 모든 전송·mint·burn에 영향을 주는 긴급 통제다. 위임·투표·역사 조회는 이 이동 정지와 분리한다. 정지 중 approvals가 유효할 수 있으므로 해제 시 allowance가 자동 소멸했다고 가정하지 않는다.
+Token은 초기 unpaused이며 공급량 0, Gateway는 초기 paused다. Claim을 멈추는 것과 사용자의 기존 토큰 전송을 멈추는 것은 다르다. 정상 운영에서 신규 지급만 중지할 때는 Gateway를 사용한다. Token 정지는 모든 전송·mint·burn에 영향을 주는 긴급 통제다. 위임·투표·역사 조회는 이 이동 정지와 분리한다. 정지 중에도 approve·Permit이 가능하고 기존 approvals도 유지되므로 해제 시 allowance가 자동 소멸했다고 가정하지 않는다. 같은 allowance는 전송과 `burnFrom` 양쪽에 쓰인다. Token/Gateway pause로 이미 확보된 의결권의 투표를 막거나 관리권을 회수할 수 없으며 guardian에게 별도 거버넌스 veto나 정지 해제 권한은 없다.
 
 `cancelClaimAuthorization(nonce)`는 특정 미사용 nonce를 차단한다. `invalidateClaim(id, newMinimumRevision)`은 단조 증가한 최소 revision 미만을 차단한다. `invalidateAllAuthorizations()`와 `rotateSigner(newSigner)`는 매번 epoch를 증가시킨다. 동일 signer나 예전 signer를 다시 지정해도 과거 epoch 서명이 되살아나지 않는다. DB CANCELED는 이 온체인 무효화를 대신하지 않는다.
 
@@ -86,6 +86,7 @@ cap 증감·active 변경은 outstanding authorization과 DB 미청구 채무를
 - 커스텀 상태는 ERC-7201 namespace를 사용한다. Token의 gateway·guardian·상한·누적 발행, authorization nonce, Gateway의 signer·epoch·예산·spent·소비·취소·최소 revision을 보존한다.
 - Token `initializeGateway`는 후보 contract code와 `token()==this`를 확인하는 일회 연결이다. V1에는 Gateway 교체나 추가 minter grant가 없다. 기존 Gateway 프록시의 같은 주소를 유지하며 구현체만 업그레이드한다.
 - 신규 구현체의 UUPS 호환성만으로 storage layout·업무 의미가 안전하다고 결론 내리지 않는다. layout validation, compiler·OZ 버전 고정, V1→V2 상태 보존·replay·권한 테스트, 리뷰한 calldata를 함께 확인한다. 관리 owner만 업그레이드할 수 있다.
+- 이번 구현은 checkpoint가 첫 mint부터 존재하는 최초 V1이다. 의결권 이력이 없는 기배포 BOUT를 단순 업그레이드하는 경로는 지원하지 않는다. 저장소 호환성은 과거 공급량·위임 이력의 소급 생성을 보장하지 않으며, 이력이 빈 상태에서의 과거 quorum을 올바른 것으로 취급하지 않는다.
 - 새 Gateway 배포 또는 chain 이동은 새로운 경제권리가 아니다. EIP-712 도메인 분리는 과거 서명의 타 계약 실행을 막지만 같은 Reward를 다른 계약에서 새로 서명해 이중 지급하는 것까지 막지는 않는다.
 - 주소 변경이 불가피하면 이전 계약 정지·미해결 tx와 서명 해소·영구 소비 이력과 예산 승계·DB 동결 Distribution 변경 절차·cutover 검증부터 별도로 설계한다. 독립된 소비 registry를 가진 새 minter를 일상 운영 API로 추가하지 않는다.
 
@@ -147,9 +148,9 @@ GIWA의 sequencer 포함·Flashblocks·L2 N블록은 L1 finalized와 같지 않�
 - `burn`은 caller 자신, `burnFrom`은 허용된 allowance 안의 holder 잔액만 파괴한다. owner·guardian에게 승인 없는 임의 사용자 소각 함수는 없다. 소각도 `_update`의 pause 검사와 ERC-5805 checkpoint를 거친다.
 - 소각은 current supply와 위임 의결권을 줄이지만 lifetime `totalMinted`, Claim 소비 기록, 재원 `spent`를 줄이지 않는다. supply 감소를 민팅 예산 복구·Reward 재개로 해석하지 않는다.
 - 의결권은 기본적으로 자동 위임되지 않는다. delegate/self-delegate, mint·transfer·burn 이력과 과거 블록 끝의 checkpoint로 결정된다. Permit·서명 위임은 순차 nonce를 공유하며 EIP-3009/Claim 영역과 분리한다.
-- Governor는 현재 balance가 아니라 제안 snapshot의 `getPastVotes` 및 `getPastTotalSupply`를 사용한다. 이후 소각·민팅으로 진행 중 제안의 quorum을 바꾸지 못한다. 같은 블록 flash loan·중복 전송 투표 방어를 snapshot을 가로지르는 대출·표 매수까지 차단하는 보장으로 표현하지 않는다.
-- 승인된 잔여 민팅 예산은 동시에 **추가로 만들 수 있는 미래 의결권의 원천**이다. signer 침해로 공격자에게 집중 발행하고 위임한 수량이 다음 snapshot에서 충분한 투표 영향력을 가지면, Timelock owner 인수 이후의 cap 증액·signer 변경·UUPS 업그레이드까지 제안·투표로 통제할 수 있다. 현재 cap의 직접 민팅 제한을 거버넌스 장악 이후에도 유지되는 총피해 상한으로 해석하지 않는다. 초기 분배·현재 실제 위임/참여·잔여 발행 예산·threshold·quorum·지연 설정의 상호작용을 인수 전에 검토해야 한다.
-- Governor/Timelock에는 투표 없이 owner가 즉시 실행하는 관리 키를 남기지 않는다. atomic bootstrap 후 Governor만 proposer/canceller이고 Timelock 자신만 admin이다. zero-address executor는 승인·지연 완료 작업의 실행을 개방할 뿐 schedule 권한이 아니다.
+- Governor는 현재 balance가 아니라 제안 snapshot의 `getPastVotes` 및 `getPastTotalSupply`를 사용한다. 이후 소각·민팅으로 진행 중 제안의 quorum을 바꾸지 못한다. snapshot 전 소각은 이후 제안의 총공급 분모와 quorum을 낮출 수 있고, 미위임 물량의 소각은 다른 delegate의 표를 줄이지 않는다. 같은 블록 flash loan·중복 전송 투표 방어를 snapshot을 가로지르는 대출·표 매수·snapshot 전 소각까지 차단하는 보장으로 표현하지 않는다.
+- 승인된 잔여 민팅 예산은 동시에 **추가로 만들 수 있는 미래 의결권의 원천**이다. signer 침해로 공격자에게 집중 발행하고 위임한 수량이 다음 snapshot에서 충분한 투표 영향력을 가지면, Timelock owner 인수 이후의 cap 증액·signer 변경·UUPS 업그레이드까지 제안·투표로 통제할 수 있다. handoff 준비는 직전 snapshot과 현재 참여 delegate의 표 중 작은 합이 `floor((totalSupply + issuanceLimit - totalMinted) / 2)`보다 커야 통과한다. 비참여 공급과 모든 미발행 여유가 반대편에 모이는 가정을 사용하지만, 명시한 참여자의 협력·실제 투표를 전제하는 오프체인 준비 조건이다. 직접 소유권 이전을 온체인에서 막거나 이후 투표 불참·위임 변경·한도 증액까지 보장하지 않는다. 현재 cap의 직접 민팅 제한을 거버넌스 장악 이후에도 유지되는 총피해 상한으로 해석하지 않는다.
+- Governor/Timelock에는 투표 없이 owner가 즉시 실행하는 관리 키를 남기지 않는다. atomic bootstrap의 `sealGovernance` 후 Governor 한 주소만 proposer/canceller, Timelock 자신만 admin, zero address만 executor이고 모든 역할 변경을 잠근다. 구성원 수·주소는 enumerable 조회와 점검으로 확인한다. 봉인 전 schedule/scheduleBatch는 거절해 임시 proposer의 사전 예약이 봉인·migration을 통과하지 못하게 한다. zero-address executor는 승인·지연 완료 작업의 실행을 개방할 뿐 schedule 권한이 아니다. `updateTimelock`도 동일 runtime code·양수 delay·봉인 상태·이 Governor 연결 및 네 역할의 정확한 단일 구성원을 확인한다.
 - Token/Gateway의 최종 owner를 Timelock으로 연결하기 전에는 bootstrap multisig 관리권과 투표 기능을 구분한다. 공급량 0에서 바로 owner를 넘겨 초기 발행·제안이 영구 봉쇄되지 않도록 초기 Claim·위임·과거 투표권·실제 quorum을 준비한 뒤 별도 인수 제안을 통과시킨다.
 - 보유자 거버넌스가 합법적으로 통과시킨 상한 증액·UUPS 업그레이드도 강한 관리 권한이다. 배포한 비업그레이드 Governor의 Timelock/설정 변경은 거버넌스 실행과 별도 기준 인수가 필요하다. 악의적인 다수나 권한 인수를 막는다는 주장을 하지 않는다.
 

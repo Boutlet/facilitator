@@ -8,7 +8,11 @@ import {
 } from 'viem';
 
 import { address, bytes32, stringify } from './lib/bout-claim.js';
-import { attachedGovernance, voterAddresses } from './lib/bout-governance.js';
+import {
+  assessGovernanceHandoffMintRisk,
+  attachedGovernance,
+  voterAddresses,
+} from './lib/bout-governance.js';
 import {
   attachedBOUT,
   connectBOUT,
@@ -53,7 +57,7 @@ await withManifestLock(context.manifestPath, async () => {
       !same(state.gatewayOwner, timelock.address) ||
       state.tokenPendingOwner !== zeroAddress ||
       state.gatewayPendingOwner !== zeroAddress ||
-      (await governor.read.state([proposalId])) !== 7
+      !(await governor.read.isProposalExecuted([proposalId]))
     )
       throw new Error(
         'The exact ownership acceptance proposal has not executed for both proxies',
@@ -66,7 +70,9 @@ await withManifestLock(context.manifestPath, async () => {
     if (receipt.status !== 'success' || canonical.hash !== receipt.blockHash)
       throw new Error('Governance execution receipt is not canonical/successful');
     if (!context.local) {
-      const finalized = await context.publicClient.getBlock({ blockTag: 'finalized' });
+      const finalized = await context.publicClient.getBlock({
+        blockTag: 'finalized',
+      });
       if (finalized.number < receipt.blockNumber)
         throw new Error('Governance execution has not reached finalized status');
     }
@@ -97,7 +103,7 @@ await withManifestLock(context.manifestPath, async () => {
       });
       await saveManifest(context.manifestPath, manifest);
     }
-    console.log(
+    console.info(
       stringify({
         status: 'GOVERNANCE_HANDOFF_ADOPTED',
         proposalId,
@@ -112,7 +118,7 @@ await withManifestLock(context.manifestPath, async () => {
     same(state.tokenOwner, timelock.address) &&
     same(state.gatewayOwner, timelock.address)
   ) {
-    console.log(
+    console.info(
       stringify({
         status: 'ALREADY_GOVERNED',
         governor: governor.address,
@@ -124,21 +130,72 @@ await withManifestLock(context.manifestPath, async () => {
   }
   const proposer = address(requiredEnv('BOUT_GOV_PROPOSER_ADDRESS'));
   const voters = voterAddresses();
-  const clock = BigInt(await token.read.clock());
+  // Pin every voting/supply read to one completed RPC block so a concurrent
+  // claim, transfer, burn or limit change cannot mix two assessment states.
+  const assessmentBlock = await context.publicClient.getBlockNumber({
+    cacheTime: 0,
+  });
+  const readOptions = { blockNumber: assessmentBlock };
+  const clock = BigInt(await token.read.clock(readOptions));
   if (clock === 0n) throw new Error('A past governance snapshot is required');
   const snapshot = clock - 1n;
-  const [supply, quorum, threshold, proposerVotes, ...votes] = await Promise.all([
-    token.read.getPastTotalSupply([snapshot]),
-    governor.read.quorum([snapshot]),
-    governor.read.proposalThreshold(),
-    token.read.getPastVotes([proposer, snapshot]),
-    ...voters.map((voter) => token.read.getPastVotes([voter, snapshot])),
+  const [
+    supply,
+    quorum,
+    threshold,
+    proposerVotes,
+    currentSupply,
+    totalMinted,
+    issuanceLimit,
+    votes,
+    currentVotes,
+  ] = await Promise.all([
+    token.read.getPastTotalSupply([snapshot], readOptions),
+    governor.read.quorum([snapshot], readOptions),
+    governor.read.proposalThreshold(readOptions),
+    token.read.getPastVotes([proposer, snapshot], readOptions),
+    token.read.totalSupply(readOptions),
+    token.read.totalMinted(readOptions),
+    token.read.issuanceLimit(readOptions),
+    Promise.all(
+      voters.map((voter) => token.read.getPastVotes([voter, snapshot], readOptions)),
+    ),
+    Promise.all(voters.map((voter) => token.read.getVotes([voter], readOptions))),
   ]);
   const availableVotes = votes.reduce((total, value) => total + value, 0n);
   if (!supply || !quorum || proposerVotes < threshold || availableVotes < quorum)
     throw new Error(
       'Initial reward issuance, delegation and one completed block must provide proposal threshold and non-zero quorum before handoff',
     );
+  const currentTrustedVotes = currentVotes.reduce((total, value) => total + value, 0n);
+  const mintRisk = assessGovernanceHandoffMintRisk({
+    pastSupply: supply,
+    currentSupply,
+    totalMinted,
+    issuanceLimit,
+    pastTrustedVotes: availableVotes,
+    currentTrustedVotes,
+  });
+  const issuanceAssessment = {
+    assessmentBlock,
+    snapshot,
+    currentSupply,
+    totalMinted,
+    issuanceLimit,
+    ...mintRisk,
+  };
+  if (!mintRisk.hasDefensiveMajority) {
+    console.info(
+      stringify({
+        status: 'GOVERNANCE_HANDOFF_BLOCKED',
+        transactionSent: false,
+        ...issuanceAssessment,
+      }),
+    );
+    throw new Error(
+      'Declared voters lack a strict majority after all remaining issuance. Review initial distribution, delegation and voter participation, or have the current owner reduce the issuance limit and explicitly reconcile the manifest before retrying. This preflight assumes the declared voters remain trusted and actually vote.',
+    );
+  }
   const adminTransactions: { to: string; data: Hex; value: string }[] = [];
   for (const [owner, pending, contract] of [
     [state.tokenOwner, state.tokenPendingOwner, token],
@@ -162,11 +219,11 @@ await withManifestLock(context.manifestPath, async () => {
         }),
       });
   }
-  console.log(
+  console.info(
     stringify({
       status: 'GOVERNANCE_HANDOFF_PREPARED',
       transactionSent: false,
-      snapshot,
+      ...issuanceAssessment,
       supply,
       quorum,
       threshold,
@@ -189,7 +246,7 @@ await withManifestLock(context.manifestPath, async () => {
         description,
         proposalId,
       },
-      next: 'Admin starts both transfers; holders propose, vote, queue and execute after the timelock. Recheck voting weights at the actual proposal snapshot. Finalize the verified receipt explicitly afterward.',
+      next: 'Admin starts both transfers; declared voters must actually participate in the proposal, vote, queue and execute after the timelock. Recheck this assessment and voting weights at the actual proposal snapshot. Finalize the verified receipt explicitly afterward.',
     }),
   );
 });

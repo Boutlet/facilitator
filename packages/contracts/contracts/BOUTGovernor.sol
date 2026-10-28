@@ -10,6 +10,7 @@ import {GovernorTimelockControl} from "@openzeppelin/contracts/governance/extens
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 import {IVotes} from "@openzeppelin/contracts/governance/utils/IVotes.sol";
 import {IERC6372} from "@openzeppelin/contracts/interfaces/IERC6372.sol";
+import {BOUTTimelock} from "./BOUTTimelock.sol";
 
 /// @title BOUT holder governance
 /// @notice Snapshot voting followed by a delayed Timelock execution.
@@ -24,9 +25,12 @@ contract BOUTGovernor is
     GovernorVotesQuorumFraction,
     GovernorTimelockControl
 {
+    bytes32 private immutable _timelockRuntimeCodeHash = keccak256(type(BOUTTimelock).runtimeCode);
+
     error InvalidGovernanceConfiguration();
     error InvalidGovernanceContract();
     error UnsupportedVotingClock();
+    error InvalidTimelockRoles();
 
     constructor(
         IVotes votingToken,
@@ -74,6 +78,11 @@ contract BOUTGovernor is
         return super.state(proposalId);
     }
 
+    /// @notice Exposes execution without off-chain assumptions about enum ordinals.
+    function isProposalExecuted(uint256 proposalId) external view returns (bool) {
+        return state(proposalId) == ProposalState.Executed;
+    }
+
     function proposalNeedsQueuing(uint256 proposalId) public view override(Governor, GovernorTimelockControl) returns (bool) {
         return super.proposalNeedsQueuing(proposalId);
     }
@@ -84,6 +93,18 @@ contract BOUTGovernor is
     function updateTimelock(TimelockController newTimelock) public override {
         super.updateTimelock(newTimelock);
         _validateTimelock(newTimelock);
+        BOUTTimelock candidate = BOUTTimelock(payable(address(newTimelock)));
+        if (
+            !candidate.governanceSealed() || candidate.governanceGovernor() != address(this) ||
+            !_onlyRoleMember(candidate, candidate.PROPOSER_ROLE(), address(this)) ||
+            !_onlyRoleMember(candidate, candidate.CANCELLER_ROLE(), address(this)) ||
+            !_onlyRoleMember(candidate, candidate.DEFAULT_ADMIN_ROLE(), address(candidate)) ||
+            !_onlyRoleMember(candidate, candidate.EXECUTOR_ROLE(), address(0))
+        ) revert InvalidTimelockRoles();
+    }
+
+    function _onlyRoleMember(BOUTTimelock candidate, bytes32 role, address member) private view returns (bool) {
+        return candidate.getRoleMemberCount(role) == 1 && candidate.hasRole(role, member);
     }
 
     function _validateTimelock(TimelockController candidate) private view {
@@ -92,6 +113,9 @@ contract BOUTGovernor is
         if (delay == 0 || block.timestamp > type(uint48).max || delay > type(uint48).max - block.timestamp) {
             revert InvalidGovernanceConfiguration();
         }
+        // Restrict migration to this audited Timelock implementation. Checking
+        // getters alone would allow a candidate to lie about its role policy.
+        if (address(candidate).codehash != _timelockRuntimeCodeHash) revert InvalidGovernanceContract();
     }
 
     function _setVotingDelay(uint48 newVotingDelay) internal override {

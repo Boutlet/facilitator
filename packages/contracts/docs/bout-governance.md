@@ -2,6 +2,8 @@
 
 소각과 의결권 이력은 **최초 배포하는 `BOUTToken` 구현**에 포함한다. 이미 배포한 토큰을 V2로 전환하거나 과거 잔액 checkpoint를 소급 생성하는 작업이 아니다. 저장소의 V2 이름 mock은 향후 업그레이드 검증용 테스트 fixture이며 최초 발행 대상이 아니다.
 
+checkpoint가 없는 기존 BOUT에서 이 구현으로 단순 업그레이드하는 절차는 지원하지 않는다. storage layout 검증을 통과해도 과거 공급량·위임 checkpoint는 생성되지 않아 `getPastTotalSupply`와 quorum을 잘못 해석할 수 있다. 최초 mint부터 현재 구현을 사용해야 한다. GIWA 최초 배포 전에는 이 구현의 검토된 production artifact로 reference archive를 생성한다. 소각·투표 기능을 추가하기 전 archive가 남아 있다면 보존하고 새 디렉터리에 현재 release를 archive한다. archive identity와 현재 artifact가 다르면 배포가 거절된다.
+
 관련 소스: [BOUTToken](../contracts/BOUTToken.sol), [BOUTGovernor](../contracts/BOUTGovernor.sol), [BOUTTimelock](../contracts/BOUTTimelock.sol). 실제 배포·Server 연동은 별도 작업이다.
 
 ## 소각
@@ -46,7 +48,7 @@ Permit의 `v/r/s`·`bytes` 오버로드와 `delegateBySig`는 **같은 holder별
 
 표준 `delegateBySig`는 EOA 복구를 사용한다. ERC-1271 스마트계정 holder는 해당 계정이 직접 `delegate`를 실행하는 경로를 사용한다. Permit의 ERC-1271 `bytes` 확장을 delegateBySig의 스마트계정 지원으로 오인하지 않는다. 표준 delegateBySig는 holder 인자를 받지 않으므로 잘못된 도메인의 정상 형태 서명이 다른 빈 EOA로 복구될 수 있지만 원래 holder의 위임·잔액·nonce를 변경할 권한은 생기지 않는다.
 
-Token 정지 중에도 위임·투표·과거 조회·Permit과 서명 취소는 사용할 수 있다. 긴급 정지에서 거버넌스로 복구할 수 있도록 토큰 이동과 의사 결정을 구분한다.
+Token 정지 중에도 위임·투표·과거 조회·approve·Permit과 서명 취소는 사용할 수 있다. 긴급 정지에서 거버넌스로 복구할 수 있도록 토큰 이동과 의사 결정을 구분한다. 따라서 Token pause는 거버넌스 정지가 아니다. 이미 의결권을 확보한 집단은 정지 중에도 제안을 통과시킬 수 있으며 guardian에게 거버넌스 취소·정지 해제·관리권 회수 권한이 생기지 않는다.
 
 ## Governor와 Timelock
 
@@ -55,7 +57,8 @@ Token 정지 중에도 위임·투표·과거 조회·Permit과 서명 취소는
 - 투표 선택은 Against=`0`, For=`1`, Abstain=`2`다. 단순 집계에서 For가 Against보다 커야 하고 For+Abstain이 snapshot quorum을 충족해야 한다.
 - 제안 자격은 제안 생성 직전 과거 블록의 `getPastVotes`와 proposal threshold를 사용한다.
 - 제안의 votingDelay 뒤 snapshot이 확정되고, Active 기간에는 그 snapshot의 의결권을 사용한다. 투표 후 토큰을 전송해 새 holder가 같은 제안에서 중복 의결권을 얻지 못한다.
-- quorum은 제안 snapshot 시점의 `getPastTotalSupply × quorumNumerator / 100`으로 계산한다. 이후 mint·burn·전송이 이미 열린 제안의 공급량과 quorum을 바꾸지 않는다.
+- quorum은 제안 snapshot 시점의 `getPastTotalSupply × quorumNumerator / 100`으로 계산한다. 분모는 위임된 표의 합이 아니라 미위임 잔액까지 포함한 실제 공급량이다. 이후 mint·burn·전송이 이미 열린 제안의 공급량과 quorum을 바꾸지 않는다.
+- snapshot **이전**의 소각은 이후 제안의 quorum을 낮출 수 있다. 특히 미위임 물량을 소각하면 다른 delegate의 표는 그대로인데 공급량과 필요 quorum만 줄어든다. 이는 소각 비용을 수반하는 표준 공급량 비율 정족수의 성질이며 snapshot이 차단하는 공격으로 표현하지 않는다. quorum 비율과 실제 참여 분포를 검토할 때 소각 후 공급량도 고려한다.
 - 통과된 제안도 queue한 뒤 Timelock의 실제 초 단위 delay를 기다려 execute해야 한다.
 
 `castVoteBySig(proposalId, support, voter, signature)`는 EOA/ERC-1271 voter의 서명 투표를 relayer가 제출하는 별도 Governor API다. 도메인은 `Boutlet Governor / 1 / chainId / Governor 주소`이며 기본 Ballot은 `proposalId(uint256), support(uint8), voter(address), nonce(uint256)`다. nonce는 **Governor의 `nonces(voter)`**이고 Token의 Permit·delegateBySig nonce와 독립적이다. Token 도메인으로 만든 위임 서명을 투표 서명으로 사용하지 않는다. 실제 Active 상태·동일 제안 중복 투표 검사도 함께 적용된다.
@@ -66,9 +69,11 @@ fraction quorum은 정수 나눗셈으로 내림된다. 극히 작은 atomic 공
 
 Governor와 Timelock은 이 구성에서 업그레이드 가능한 프록시가 아니다. 제안 설정·정족수·Timelock 지연 등의 허용 관리 변경은 통과한 거버넌스 실행을 거쳐야 한다. Token/Gateway는 UUPS 구조를 유지하며 그 owner를 Timelock으로 인수하면 이후 owner 작업도 제안·투표·지연 실행으로 통제한다. Governor의 `updateTimelock` 같은 거버넌스 전용 실행 경로도 투표 없이 즉시 변경할 수 있는 owner 함수가 아니다. 검토한 최초 Timelock identity와 역할을 deployment manifest의 기준으로 보존하고, 적법한 변경 후에도 실행 증거를 확인해 명시적으로 인수한다.
 
-Timelock의 proposer·canceller는 Governor만 가진다. Timelock은 자기 admin 역할을 보유하고 배포 과정의 bootstrap admin은 남기지 않는다. executor의 zero-address 설정은 **이미 승인되고 지연이 끝난 작업을 누구나 실행**하게 할 뿐, 아무나 새 작업을 schedule하는 권한이 아니다. 역할 grant/revoke와 Timelock 변경도 Timelock admin의 거버넌스 실행 대상이므로 이후 기준과 달라졌는지 점검한다.
+Timelock의 proposer·canceller는 Governor 각각 한 주소, admin은 Timelock 자신 한 주소, executor는 zero address 한 주소로 고정한다. zero-address executor는 **이미 승인되고 지연이 끝난 작업을 누구나 실행**하게 할 뿐, 새 작업을 schedule하는 권한이 아니다. `AccessControlEnumerable`로 각 역할의 전체 구성원을 조회하며 점검 스크립트도 구성원 수와 주소를 확인한다.
 
-이 초기 역할 구성은 [BOUTGovernanceBootstrap](../contracts/BOUTGovernanceBootstrap.sol)의 하나의 생성자 트랜잭션 안에서 완료된다. 생성자가 임시 admin을 보유하고 Governor를 연결한 뒤 그 권한을 포기하므로 배포자 EOA가 나중에 설정을 마무리하는 외부 노출 구간이 없다. 이후 거버넌스로 역할을 추가·변경할 수 있으므로 최초의 `only Governor` 구성을 영구 불변 역할 집합이라고 표현하지 않는다. Timelock은 role member 전체를 열거하는 계약이 아니므로 정책상 추가 권한은 RoleGranted/RoleRevoked 이력과 승인한 제안으로 대사한다.
+이 구성은 [BOUTGovernanceBootstrap](../contracts/BOUTGovernanceBootstrap.sol)의 하나의 생성자 트랜잭션 안에서 `sealGovernance(Governor)`로 봉인한다. 봉인은 정확한 역할 구성과 Governor 연결을 검사하고 임시 bootstrap admin을 제거한다. 이후 `grantRole`, `revokeRole`, `renounceRole`로 역할을 추가·제거할 수 없으며 거버넌스 제안도 이 제한을 우회하지 못한다. 봉인 전에는 `schedule`·`scheduleBatch`도 거절하므로 임시 proposer가 작업을 미리 예약한 뒤 역할만 제거해 봉인을 통과하는 경로를 막는다. 배포자 EOA가 나중에 역할 설정을 마무리하는 구간을 남기지 않는다.
+
+`updateTimelock`은 통과한 거버넌스 실행을 요구하고, 기존과 동일한 `BOUTTimelock` runtime code, 양수 delay, 봉인 상태, 이 Governor에 대한 연결 및 위 네 역할의 정확한 단일 구성원을 검증한다. delay만 있는 임의 Timelock이나 다른 proposer가 포함된 Timelock으로 변경할 수 없다. 다른 코드·Governor로의 이전은 소유권 이전과 미해결 작업을 포함한 별도 거버넌스 migration 설계가 필요하다.
 
 ## 준비 명령과 manifest
 
@@ -112,7 +117,17 @@ yarn contracts:bout:governance:handoff:local
 yarn contracts:bout:governance:handoff:giwa
 ```
 
-이 명령은 **체인 거래를 전송하지 않는다.** `clock()-1`의 공급량·quorum·제안자 의결권 및 목록에 든 고유 delegate들의 합을 확인한다. 실제 quorum은 양수여야 한다. 출력에는 admin이 실행할 두 `transferOwnership(Timelock)` calldata와, holder가 제안할 두 `acceptOwnership()` 호출의 Governor proposal 묶음·description·proposal ID가 포함된다. 사전 검사는 참여자의 투표 의사나 이후 실제 proposal snapshot의 가중치를 보장하지 않으므로 실제 제안 시점에도 확인한다.
+이 명령은 **체인 거래를 전송하지 않는다.** `clock()-1`의 공급량·quorum·제안자 의결권 및 목록에 든 고유 delegate들의 합을 확인한다. 실제 quorum은 양수여야 한다. 이어 현재 참여자의 의결권과 아직 발행되지 않은 전체 민팅 여유를 사용해 다음 조건을 검사한다.
+
+```text
+A = min(직전 블록의 명시된 delegate 의결권 합, 현재 같은 delegate의 getVotes 합)
+F = 현재 totalSupply + (issuanceLimit - totalMinted)
+A > floor(F / 2)
+```
+
+`F`는 현재 한도를 유지하며 앞으로 만들 수 있는 최대 공급량이다. 소각된 물량은 lifetime 발행 여유로 복구하지 않는다. 이 검사는 현재 비참여 공급과 남은 민팅 여유를 모두 반대편에 배정해도 명시한 참여자들이 과반을 유지할 수 있는지 보수적으로 본다. FundingLot·Distribution의 열거 가능한 총합에 의존하지 않는다. 실패하면 초기 분배·위임과 협력 참여자를 조정하거나, admin이 승인된 발행 한도를 줄이고 실행 증거와 manifest 기준을 명시적으로 대사한 뒤 다시 준비한다. 임의 override 환경변수로 통과시키지 않는다. 한도를 줄이기 전에는 미지급 채무와 공개 서명을 대사한다.
+
+출력에는 admin이 실행할 두 `transferOwnership(Timelock)` calldata와, holder가 제안할 두 `acceptOwnership()` 호출의 Governor proposal 묶음·description·proposal ID가 포함된다. 과반 검사는 **이 스크립트의 준비 조건**이며 온체인 소유권 이전의 강제 조건이나 참여자의 투표 의사 보장이 아니다. 주소 목록의 실제 협력과 투표 참여를 전제하므로 같은 토큰의 전송·위임 변경, 소각·민팅 및 실제 제안 snapshot에서 다시 검토한다.
 
 admin은 정확한 Timelock을 pending owner로 지정한 뒤, holder가 실제로 제안·투표·queue·지연 대기·execute를 수행한다. Token의 `delegate`와 Governor의 `castVote`는 서로 다른 호출이다. 제안자도 자동으로 찬성 투표가 기록되지 않는다. 이 초기 도구는 웹 투표 UI나 Server 투표 API를 구현하지 않는다.
 
@@ -134,7 +149,7 @@ BOUT_GOV_EXECUTION_TX_HASH=<해당 Governor proposal 실행 tx hash>
 1. Token/Gateway를 배포하고 기존 admin이 양쪽 소유권을 인수한다.
 2. 승인된 초기 예산·지급 레일을 설정하고 정당한 Reward Claim으로 초기 공급량을 발행한다. 임의 admin mint나 거버넌스 전용 우회 mint는 추가하지 않는다.
 3. 참여자가 self-delegate 또는 대표자 위임을 실행한다. 최소 한 블록이 지나 과거 의결권을 조회할 수 있어야 한다.
-4. 검토된 양수 투표 설정으로 Governor/Timelock을 준비하고, quorum·제안 threshold를 실제 위임 의결권으로 충족할 수 있는지 확인한다. **현재 분포와 승인된 잔여 발행 예산으로 만들 수 있는 추가 의결권**을 함께 검토한다. 단일 초기 holder가 지배하는 구성과 장기 분산 거버넌스를 같은 보장으로 표현하지 않는다.
+4. 검토된 양수 투표 설정으로 Governor/Timelock을 준비하고, quorum·제안 threshold를 실제 위임 의결권으로 충족할 수 있는지 확인한다. handoff 준비에서 **현재 비참여 공급과 전체 잔여 발행 여유를 반대편에 배정한 과반 검사**도 통과해야 한다. 필요하면 실제 협력 delegate를 늘리거나, 미지급 채무를 대사하고 admin의 발행 한도 조정·manifest 명시 인수를 먼저 수행한다. 단일 초기 holder가 지배하는 구성과 장기 분산 거버넌스를 같은 보장으로 표현하지 않는다.
 5. 현재 admin이 Token/Gateway 각각의 pending owner를 Timelock으로 설정한다. 실제 owner는 인수가 끝날 때까지 admin으로 남는다.
 6. Governor에 양쪽 `acceptOwnership()`을 실행하는 제안을 제출하고 snapshot 투표·queue·Timelock delay·execute를 완료한다.
 7. 두 계약의 실제 owner가 Timelock인지, 이전 admin·bootstrap 주소에 불필요한 권한이 남지 않았는지 점검하고 manifest 기준을 승인 증거와 함께 인수한다.
@@ -147,6 +162,6 @@ BOUT_GOV_EXECUTION_TX_HASH=<해당 Governor proposal 실행 tx hash>
 
 Claim signer는 승인된 잔여 발행 예산 안에서 새 BOUT를 민팅하도록 권한을 서명할 수 있고, 수령자는 그 BOUT를 위임해 **미래 제안의 의결권**으로 만들 수 있다. signer가 침해되어 공격자가 자신에게 집중 발행·self-delegate하면 향후 snapshot에서 제안 threshold·quorum·실제 참여자의 찬반 구도를 장악할 수 있다. Token/Gateway owner가 Timelock으로 이전된 뒤에는 그 투표로 발행 한도 증액·재원 예산 변경·signer 교체·UUPS 업그레이드를 실행할 수 있으므로, signer 침해의 후속 피해 전체가 최초 승인 cap에 계속 묶인다고 볼 수 없다. cap은 우선 현재 설정에서의 직접 민팅량을 제한한다.
 
-snapshot 이후의 민팅은 이미 열린 제안의 의결권·quorum에 반영되지 않지만 **다음 snapshot 이전에 발행·위임한 수량**까지 배제하지는 않는다. 초기 배분의 집중도, 미위임 기존 잔액과 실제 투표 참여, 남은 발행 예산의 크기, threshold·quorum·투표 지연과 실행 지연을 함께 검토해야 한다. handoff 준비 스크립트의 현재 과거 의결권 검사는 잔여 예산으로 가능한 향후 거버넌스 장악까지 안전하다고 증명하지 않는다. 역할·키 분리와 예산 cap만으로 이 상호작용이 제거되지는 않는다.
+snapshot 이후의 민팅은 이미 열린 제안의 의결권·quorum에 반영되지 않지만 **다음 snapshot 이전에 발행·위임한 수량**까지 배제하지는 않는다. handoff 준비는 직전·현재 참여자 의결권과 전체 미발행 여유를 대조하는 보수적 과반 검사를 추가한다. 이 조건은 명시한 delegate들이 계속 협력하고 실제 투표에 참여한다는 전제에서 현재 한도의 민팅 여유를 평가한다. 위임·보유량 변화, 불참·표 매수·키 침해나 이후 통과한 거버넌스의 발행 한도 증액까지 영구히 막지 않는다. 특히 이후 issuanceLimit을 높이면 미래 의결권 위험을 다시 평가해야 한다. 역할·키 분리와 예산 cap만으로 이 상호작용이 제거되지는 않는다.
 
 정상 통과한 거버넌스도 UUPS 업그레이드나 상한 증액 같은 강한 권한을 행사할 수 있다. Token/Gateway의 현 구현 불변식이 악의적인 투표 다수까지 제한한다고 주장하지 않는다. proposal target·calldata·토큰/Gateway 주소·금액·Timelock 역할·실행 시각을 검토하고 이벤트·manifest·release archive와 대사한다.

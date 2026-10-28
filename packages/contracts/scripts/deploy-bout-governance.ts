@@ -32,7 +32,7 @@ await withManifestLock(path, async () => {
     throw new Error('Governance manifest binding differs; do not redeploy or replace it');
   if (previous?.status === 'READY') {
     const existing = await attachedGovernance(context, token.address, gateway.address);
-    console.log(
+    console.info(
       stringify({
         status: 'GOVERNANCE_READY',
         governor: existing.governor.address,
@@ -126,7 +126,7 @@ await withManifestLock(path, async () => {
   manifest.status = 'READY';
   await saveManifest(path, manifest);
   await attachedGovernance(context, token.address, gateway.address);
-  console.log(
+  console.info(
     stringify({
       status: 'GOVERNANCE_READY',
       manifest: path,

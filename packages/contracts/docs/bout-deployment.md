@@ -9,7 +9,7 @@
 - 두 구현체는 UUPS/ERC-1967이며 프록시 생성자에서 원자적으로 초기화한다. 토큰의 Gateway 연결은 1회만 가능하다.
 - Node.js 22 LTS, 프로젝트의 Yarn 4, `yarn install --immutable`을 사용한다. OZ contracts/upgradeable `5.6.1`, upgrades-core `1.47.0`을 고정했다.
 - 금액·발행 한도는 atomic 정수 문자열이다. 예: 1 BOUT=`1000000000000000000`. 토큰 경제의 총 발행량을 코드의 임의 기본값으로 정하지 않았다.
-- 첫 배포 구현부터 소각·의결권 이력을 포함한다. 신규 production V2를 따로 배포하는 절차가 아니다. 발행 ceiling은 `MAX_VOTING_SUPPLY=2^208-1` atomic 이하이며 소각 후에도 `totalMinted`는 유지한다. `totalSupply <= totalMinted`가 정상이다.
+- 첫 배포 구현부터 소각·의결권 이력을 포함한다. 신규 production V2를 따로 배포하는 절차가 아니다. checkpoint가 없는 기존 BOUT에서의 단순 업그레이드는 지원하지 않으며 과거 공급량·위임 이력을 소급 생성하지 않는다. 발행 ceiling은 `MAX_VOTING_SUPPLY=2^208-1` atomic 이하이며 소각 후에도 `totalMinted`는 유지한다. `totalSupply <= totalMinted`가 정상이다.
 - `bout.env.example`의 공개 설정 이름을 확인하고 Facilitator 루트 `.env` 또는 환경/Hardhat keystore에 입력한다. 실제 키와 서명 파일은 커밋하지 않는다.
 
 ## 빌드와 자동 검증
@@ -36,7 +36,7 @@ cd packages/contracts
 BOUT_REFERENCE_BUILD_INFO_DIR=releases/bout-v1/build-info yarn bout:validate-upgrades
 ```
 
-이 archive에는 compiler input/output, storage layout, artifact identity, checksum inventory와 `bout-reference.lock`이 담긴다. 검토된 배포 manifest 및 소스 커밋과 함께 보관한다. archive를 수정해 이후 업그레이드를 통과시키지 않는다. **GIWA 배포에는 검증된 기존 archive를 지정하는 `BOUT_REFERENCE_BUILD_INFO_DIR`가 필수**다. 로컬 테스트에서는 선택 사항이다. archive 생성과 배포는 별도 명령이며 배포 스크립트가 reference를 자동으로 만들거나 현재 소스를 기준으로 재생성하지 않는다.
+이 archive에는 compiler input/output, storage layout, artifact identity, checksum inventory와 `bout-reference.lock`이 담긴다. 검토된 배포 manifest 및 소스 커밋과 함께 보관한다. archive를 수정해 이후 업그레이드를 통과시키지 않는다. 소각·투표 추가 전 등 현재 Token/Gateway artifact와 다른 archive가 이미 있다면 덮어쓰거나 삭제하지 않고 새 디렉터리(예: `releases/bout-v1-reviewed/build-info`)에 이번 production artifact를 archive한 뒤 그 경로를 지정한다. GIWA 배포는 archive와 현재 Token/Gateway artifact identity가 다르면 거절하므로 과거 archive를 그대로 재사용하지 않는다. **GIWA 배포에는 검증된 기존 archive를 지정하는 `BOUT_REFERENCE_BUILD_INFO_DIR`가 필수**다. 로컬 테스트에서는 선택 사항이다. archive 생성과 배포는 별도 명령이며 배포 스크립트가 reference를 자동으로 만들거나 현재 소스를 기준으로 재생성하지 않는다.
 
 ## 로컬 절차
 
@@ -205,7 +205,9 @@ yarn contracts:deploy:bout:governance:local
 yarn contracts:deploy:bout:governance:giwa
 ```
 
-Governor/Timelock 역할 연결은 atomic bootstrap 한 트랜잭션으로 완료하며 임시 bootstrap admin을 남기지 않는다. 이 배포는 Token/Gateway owner를 자동 이전하지 않는다. Token/Gateway bootstrap admin은 승인된 초기 Reward Claim·위임·과거 의결권을 준비해 공급량 0의 제안 봉쇄를 피한다. 이후 `contracts:bout:governance:handoff:local` 또는 `:giwa`로 admin의 소유권 이전 calldata와 holder의 인수 제안을 준비한다. 이 명령은 거래를 전송하지 않는다.
+Governor/Timelock 역할 연결은 atomic bootstrap 한 트랜잭션으로 완료하고 `sealGovernance`로 Governor 단독 proposer/canceller·Timelock 단독 admin·open executor를 봉인하며 임시 bootstrap admin을 남기지 않는다. 이후 역할 grant/revoke/renounce는 거절한다. 이 배포는 Token/Gateway owner를 자동 이전하지 않는다. 순서는 Token/Gateway 배포 → 양쪽 admin 인수 → 승인된 실제 Claim의 초기 발행 → delegate → 한 블록 경과 → Governor/Timelock 배포 → 소유권 인수 제안이다. 잔액만 보유하고 위임하지 않으면 표는 생기지 않는다.
+
+`contracts:bout:governance:handoff:local` 또는 `:giwa`로 admin의 소유권 이전 calldata와 holder의 인수 제안을 준비한다. 이 명령은 거래를 전송하지 않는다. 제안 threshold·양수 quorum뿐 아니라, 직전·현재 참여 delegate 의결권 중 작은 합이 `floor((totalSupply + issuanceLimit - totalMinted) / 2)`를 넘어야 한다. 남은 전체 민팅 여유와 현재 비참여 공급을 반대편에 배정한 보수적 준비 조건이다. 실패하면 참여 분포를 조정하거나 미지급 채무·서명을 대사한 뒤 승인된 상한을 줄이고 manifest 기준을 명시적으로 인수한다. 실제 참여와 제안 snapshot을 다시 확인하며, 이후 거버넌스에서 한도를 높일 때는 의결권 장악 위험도 다시 평가한다.
 
 제안·투표·queue·실행 지연·execute가 실제 완료되면 `BOUT_GOV_HANDOFF_FINALIZE=1`, `BOUT_GOV_EXECUTION_TX_HASH`를 지정해 정확한 실행 영수증과 현재 소유자를 검증한 뒤 manifest를 명시 인수한다. 이후 재실행에 사용하는 `BOUT_ADMIN_ADDRESS`도 검증한 Timelock 주소로 맞춘다. 일반 check의 pending-owner drift 경고를 무시하거나 임의 manifest 변경만으로 인수를 완료 처리하지 않는다.
 

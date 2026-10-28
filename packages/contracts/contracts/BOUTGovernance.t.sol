@@ -62,7 +62,7 @@ contract BOUTGovernanceTest is BOUTFixture {
         );
         timelock.grantRole(timelock.PROPOSER_ROLE(), address(governor));
         timelock.grantRole(timelock.CANCELLER_ROLE(), address(governor));
-        timelock.renounceRole(timelock.DEFAULT_ADMIN_ROLE(), address(this));
+        timelock.sealGovernance(address(governor));
     }
 
     function test_GovernorUsesTokenBlockClockAndSeparateExecutionDelay() public view {
@@ -408,7 +408,7 @@ contract BOUTGovernanceTest is BOUTFixture {
         BOUTTimelock replacement = new BOUTTimelock(120, address(this));
         replacement.grantRole(replacement.PROPOSER_ROLE(), address(governor));
         replacement.grantRole(replacement.CANCELLER_ROLE(), address(governor));
-        replacement.renounceRole(replacement.DEFAULT_ADMIN_ROLE(), address(this));
+        replacement.sealGovernance(address(governor));
         Proposal memory migration = _submit(_draft(address(governor), abi.encodeWithSignature("updateTimelock(address)", address(replacement)), "reviewed timelock migration"));
         _pass(migration);
         _queueAndExecute(migration);
@@ -418,6 +418,86 @@ contract BOUTGovernanceTest is BOUTFixture {
         _pass(settings);
         _queueAndExecute(settings);
         assertEq(governor.votingDelay(), 4);
+    }
+
+    function test_ApprovedVotesCannotAddAProposerCancellerAdminOrExecutor() public {
+        bytes32[4] memory roles = [
+            timelock.PROPOSER_ROLE(), timelock.CANCELLER_ROLE(),
+            timelock.DEFAULT_ADMIN_ROLE(), timelock.EXECUTOR_ROLE()
+        ];
+        for (uint256 i; i < roles.length; ++i) {
+            Proposal memory p = _submit(_draft(
+                address(timelock), abi.encodeWithSignature("grantRole(bytes32,address)", roles[i], bob),
+                string.concat("cannot open execution policy ", vm.toString(i))
+            ));
+            _pass(p);
+            governor.queue(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
+            vm.warp(governor.proposalEta(p.id));
+            vm.expectRevert(BOUTTimelock.GovernanceRolesSealed.selector);
+            governor.execute(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
+            assertFalse(timelock.hasRole(roles[i], bob));
+            assertEq(timelock.getRoleMemberCount(roles[i]), 1);
+        }
+    }
+
+    function test_ApprovedVotesCannotRevokeTheOnlyGovernorOrSelfAdmin() public {
+        bytes32[3] memory roles = [
+            timelock.PROPOSER_ROLE(), timelock.CANCELLER_ROLE(), timelock.DEFAULT_ADMIN_ROLE()
+        ];
+        for (uint256 i; i < roles.length; ++i) {
+            address member = i == 2 ? address(timelock) : address(governor);
+            Proposal memory p = _submit(_draft(
+                address(timelock), abi.encodeWithSignature("revokeRole(bytes32,address)", roles[i], member),
+                string.concat("cannot dismantle execution policy ", vm.toString(i))
+            ));
+            _pass(p);
+            governor.queue(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
+            vm.warp(governor.proposalEta(p.id));
+            vm.expectRevert(BOUTTimelock.GovernanceRolesSealed.selector);
+            governor.execute(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
+            assertTrue(timelock.hasRole(roles[i], member));
+        }
+        bytes32 proposer = timelock.PROPOSER_ROLE();
+        vm.prank(address(governor));
+        vm.expectRevert(BOUTTimelock.GovernanceRolesSealed.selector);
+        timelock.renounceRole(proposer, address(governor));
+    }
+
+    function test_GovernanceCannotMigrateToUnsealedTimelockWithBootstrapAdmin() public {
+        BOUTTimelock replacement = new BOUTTimelock(120, address(this));
+        replacement.grantRole(replacement.PROPOSER_ROLE(), address(governor));
+        replacement.grantRole(replacement.CANCELLER_ROLE(), address(governor));
+        _expectMigrationRejected(replacement, BOUTGovernor.InvalidTimelockRoles.selector, "unsealed destination");
+    }
+
+    function test_GovernanceCannotMigrateToTimelockBoundToAnotherGovernor() public {
+        BOUTTimelock replacement = new BOUTTimelock(120, address(this));
+        replacement.grantRole(replacement.PROPOSER_ROLE(), address(this));
+        replacement.grantRole(replacement.CANCELLER_ROLE(), address(this));
+        replacement.sealGovernance(address(this));
+        _expectMigrationRejected(replacement, BOUTGovernor.InvalidTimelockRoles.selector, "wrong Governor destination");
+    }
+
+    function test_GovernanceCannotMigrateToAnotherTimelockImplementation() public {
+        address[] memory proposers = new address[](1);
+        proposers[0] = address(governor);
+        address[] memory executors = new address[](1);
+        executors[0] = address(0);
+        TimelockController replacement = new TimelockController(120, proposers, executors, address(0));
+        _expectMigrationRejected(replacement, BOUTGovernor.InvalidGovernanceContract.selector, "unreviewed implementation");
+    }
+
+    function _expectMigrationRejected(TimelockController replacement, bytes4 expectedError, string memory reason) private {
+        Proposal memory migration = _submit(_draft(
+            address(governor), abi.encodeWithSignature("updateTimelock(address)", address(replacement)), reason
+        ));
+        _pass(migration);
+        governor.queue(migration.targets, migration.values, migration.calldatas, keccak256(bytes(migration.description)));
+        vm.warp(governor.proposalEta(migration.id));
+        vm.expectRevert(expectedError);
+        governor.execute(migration.targets, migration.values, migration.calldatas, keccak256(bytes(migration.description)));
+        assertEq(governor.timelock(), address(timelock));
+        assertFalse(governor.isProposalExecuted(migration.id));
     }
 
     function test_ProposerCanCancelPendingProposalButOtherHoldersCannot() public {
@@ -430,6 +510,32 @@ contract BOUTGovernanceTest is BOUTFixture {
         assertEq(uint256(governor.state(p.id)), uint256(IGovernor.ProposalState.Canceled));
         vm.expectRevert();
         governor.queue(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
+    }
+
+    function test_BurningUndelegatedTokensLowersOnlyFutureQuorumWithoutRemovingOtherVotes() public {
+        address undelegatedHolder = makeAddr("undelegated burner");
+        _mint(undelegatedHolder, 100 ether);
+        vm.roll(block.number + 1);
+        Proposal memory beforeBurn = _submit(_draft(
+            address(token), abi.encodeCall(BOUTToken.setIssuanceLimit, (CAP + 1)), "quorum before undelegated burn"
+        ));
+        _activate(beforeBurn);
+        uint256 previousSnapshot = governor.proposalSnapshot(beforeBurn.id);
+        assertEq(governor.quorum(previousSnapshot), 30 ether);
+        assertEq(token.getVotes(undelegatedHolder), 0);
+        vm.prank(undelegatedHolder);
+        token.burn(100 ether);
+        assertEq(token.getVotes(alice), 100 ether);
+        assertEq(token.getVotes(bob), 60 ether);
+        assertEq(token.getVotes(carol), 40 ether);
+        assertEq(token.totalMinted(), 300 ether);
+        assertEq(token.totalSupply(), 200 ether);
+        Proposal memory afterBurn = _submit(_draft(
+            address(token), abi.encodeCall(BOUTToken.setIssuanceLimit, (CAP + 1)), "quorum after undelegated burn"
+        ));
+        _activate(afterBurn);
+        assertEq(governor.quorum(governor.proposalSnapshot(afterBurn.id)), 20 ether);
+        assertEq(governor.quorum(previousSnapshot), 30 ether);
     }
 
     function test_GovernanceVotingAndRecoveryRemainUsableWhileTokenPaused() public {
@@ -463,6 +569,7 @@ contract BOUTGovernanceTest is BOUTFixture {
         vm.prank(alice);
         p.id = governor.propose(p.targets, p.values, p.calldatas, p.description);
         assertEq(uint256(governor.state(p.id)), uint256(IGovernor.ProposalState.Pending));
+        assertFalse(governor.isProposalExecuted(p.id));
         return p;
     }
 
@@ -486,6 +593,7 @@ contract BOUTGovernanceTest is BOUTFixture {
         vm.prank(relayer);
         governor.execute(p.targets, p.values, p.calldatas, keccak256(bytes(p.description)));
         assertEq(uint256(governor.state(p.id)), uint256(IGovernor.ProposalState.Executed));
+        assertTrue(governor.isProposalExecuted(p.id));
     }
 
     function _handoffOwnership() private {

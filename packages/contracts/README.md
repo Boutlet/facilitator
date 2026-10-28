@@ -35,3 +35,5 @@ GIWA manifest는 contracts package의 `deployments/chain-91342/bout.json`으로 
 기존 USDC와 매출 계약에는 각각 `contracts:deploy:usdc:*`, `contracts:deploy:revenue:*` 명령을 사용합니다. 기존 Counter용 Ignition 샘플 명령은 BOUT 배포 경로가 아닙니다.
 
 보유자는 자기 주소로라도 `delegate`해야 의결권을 얻습니다. 투표는 block-number snapshot을 사용하고 실제 제안·집계·지연 실행은 별도 비업그레이드 `BOUTGovernor`와 `BOUTTimelock`이 담당합니다. 초기 발행 전 관리권을 자동으로 Governor에 넘기지 않으며, 정당한 초기 Claim·위임과 의결권 준비 이후 별도 거버넌스 제안으로 Token/Gateway owner를 Timelock에 인수합니다. 아직 배포되지 않은 BOUT의 최초 구현에 기능을 포함한 것이며 production V2 배포가 아닙니다.
+
+소유권 handoff 준비는 threshold·quorum에 더해 참여 delegate들의 직전·현재 의결권 중 작은 합이 현재 공급량과 전체 미발행 여유 합의 과반인지 검사합니다. 봉인된 Timelock은 Governor 단독 proposer/canceller·self admin·open executor 구성을 유지하며 이후 역할 변경을 거절합니다. 세부 전제와 실패 시 절차는 [소각·거버넌스 가이드](docs/bout-governance.md)를 따릅니다.

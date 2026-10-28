@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import { network } from 'hardhat';
-import { type Hex, keccak256 } from 'viem';
+import { encodeFunctionData, type Hex, keccak256 } from 'viem';
 
 import {
   archiveBOUTReference,
@@ -93,6 +93,40 @@ describe('BOUT release archives and upgrade validation', async () => {
         artifactHash: lock.contracts[boutImplementations[0]].artifactHash,
       }),
       /BOUT upgrade safety validation failed:[\s\S]*(gateway|incompatible|address)/i,
+    );
+  });
+
+  it('refuses to add voting history to a legacy token even with compatible token storage', async () => {
+    const name = 'contracts/mocks/BOUTLegacyNoVotesTest.sol:BOUTLegacyNoVotesTest';
+    const legacy = await currentImplementation(name);
+    assert.match(await validateBOUTImplementation(legacy), /SUCCESS/);
+    const { viem } = await network.create();
+    const [holder] = await viem.getWalletClients();
+    const implementation = await viem.deployContract('BOUTLegacyNoVotesTest');
+    const proxy = await viem.deployContract('BOUTTokenProxy', [
+      implementation.address,
+      encodeFunctionData({
+        abi: implementation.abi,
+        functionName: 'initialize',
+        args: [holder.account.address, holder.account.address, 1000n],
+      }),
+    ]);
+    const token = await viem.getContractAt('BOUTLegacyNoVotesTest', proxy.address);
+    await token.write.mintForTest([holder.account.address, 500n]);
+    assert.equal(await token.read.totalSupply(), 500n);
+    const directory = join(parent, 'legacy-without-checkpoints');
+    await archiveBOUTReference(directory, {
+      token: name,
+      gateway: boutImplementations[1],
+    });
+    const { lock } = await verifyBOUTReference(directory);
+    await assert.rejects(
+      validateBOUTImplementation(await currentImplementation(boutImplementations[0]), {
+        directory,
+        fullyQualifiedName: name,
+        artifactHash: lock.contracts[name].artifactHash,
+      }),
+      /Adding voting checkpoints to a deployed token is unsupported/,
     );
   });
 

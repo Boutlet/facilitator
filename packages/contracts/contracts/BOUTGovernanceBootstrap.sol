@@ -9,7 +9,7 @@ import {BOUTTimelock} from "./BOUTTimelock.sol";
 /// @title Atomic BOUT governance bootstrap
 /// @notice Creates and connects the Governor and Timelock in one transaction.
 /// @dev The temporary setup admin is this constructor, never the transaction
-///      sender. Before construction returns, that role is renounced. There is
+///      sender. Before construction returns, that role is removed and the role set is permanently sealed. There is
 ///      no externally callable setup window and the runtime exposes getters only.
 ///      This does not transfer ownership of the existing token or Claim Gateway.
 contract BOUTGovernanceBootstrap {
@@ -49,7 +49,7 @@ contract BOUTGovernanceBootstrap {
 
         executionTimelock.grantRole(executionTimelock.PROPOSER_ROLE(), address(holderGovernor));
         executionTimelock.grantRole(executionTimelock.CANCELLER_ROLE(), address(holderGovernor));
-        executionTimelock.renounceRole(executionTimelock.DEFAULT_ADMIN_ROLE(), address(this));
+        executionTimelock.sealGovernance(address(holderGovernor));
 
         token = votingToken;
         governor = holderGovernor;

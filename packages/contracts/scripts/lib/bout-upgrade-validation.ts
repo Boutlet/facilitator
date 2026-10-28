@@ -266,6 +266,23 @@ export async function verifyBOUTReference(
   return { lock, lockHash: sha256(raw) };
 }
 
+function hasVotingSupplyHistory(abi: unknown[]): boolean {
+  return abi.some((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const entry = item as {
+      type?: string;
+      name?: string;
+      inputs?: { type?: string }[];
+    };
+    return (
+      entry.type === 'function' &&
+      entry.name === 'getPastTotalSupply' &&
+      entry.inputs?.length === 1 &&
+      entry.inputs[0]?.type === 'uint256'
+    );
+  });
+}
+
 /** Validate only the requested BOUT implementation, with no unsafe skips. */
 export async function validateBOUTImplementation(
   implementation: CompiledImplementation,
@@ -289,6 +306,15 @@ export async function validateBOUTImplementation(
         reference.fullyQualifiedName,
         reference.artifactHash,
       );
+      // Storage compatibility alone cannot populate historical supply/vote
+      // checkpoints for balances minted before ERC-5805 was introduced.
+      if (
+        hasVotingSupplyHistory(implementation.contract.abi) &&
+        !hasVotingSupplyHistory(previous.contract.abi)
+      )
+        throw new Error(
+          'Adding voting checkpoints to a deployed token is unsupported: this BOUT V1 must have vote history from its first deployment; a legacy token requires a separately reviewed migration',
+        );
       const referenceDirectory = join(temporary, 'reference');
       await mkdir(referenceDirectory);
       await writeJobs(referenceDirectory, [previous.job]);
