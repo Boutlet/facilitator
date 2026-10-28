@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "chainId": 91342,
+  "network": "giwaSepolia",
+  "deployer": "0x5b06bf93d278b9a27735521e7e08ad6a8911130d",
+  "createdAt": "2026-10-28T23:23:32.119Z",
+  "config": {
+    "admin": "0x221461b686eca64Cd3f5cF8F325Ef273948e60fE",
+    "guardian": "0xE75e88BB75616C5Ff60b49673CDb8FDcB2fd4216",
+    "signer": "0x60f283e18A8c4E1950874f0F60c63c2C88cA0214",
+    "issuanceLimit": "1000000000000000000000000000000"
+  },
+  "artifactHashes": {
+    "BOUTToken": "0x572b1aee8f88ca85643504e4c872ce44fb847c09417ef4b138a04c9d011fb107",
+    "BOUTTokenProxy": "0x7dd2227b922d48be9c4bf0ea5212b94ee7d978833a39d634f16ff7151b188c5f",
+    "RewardClaimGateway": "0x8198ff803ee94dd9d1b7b451f8d240ab92d50cf1af7fbadfc815db394fba15a9",
+    "RewardClaimGatewayProxy": "0x69435a29cfb456aad29bba662c1561a123a0553ee281a0218702a2627f22df8e"
+  },
+  "reference": {
+    "directory": "/Users/sjjin/Desktop/boutlet-dev/facilitator/packages/contracts/releases/bout-v1/build-info",
+    "lockHash": "0847d14d3b7d08750b2735b4d9843936aaeded781909cd96b2ade14b06fc9989",
+    "targets": {
+      "token": "contracts/BOUTToken.sol:BOUTToken",
+      "gateway": "contracts/RewardClaimGateway.sol:RewardClaimGateway"
+    },
+    "artifactHashes": {
+      "BOUTToken": "0x572b1aee8f88ca85643504e4c872ce44fb847c09417ef4b138a04c9d011fb107",
+      "RewardClaimGateway": "0x8198ff803ee94dd9d1b7b451f8d240ab92d50cf1af7fbadfc815db394fba15a9"
+    }
+  },
+  "contracts": {
+    "tokenImplementation": {
+      "address": "0xDac92f7bAde60a93e9be5A686F5B4cb4663916ec",
+      "artifact": "BOUTToken",
+      "runtimeCodeHash": "0x3ea92cc749b08623cb48fafe7e820b9e519c529e64669b1a3a7eb783718e4e0a"
+    },
+    "token": {
+      "address": "0x2A652B7C40d6E694B14c2c32f907fB1270fe2BB6",
+      "artifact": "BOUTTokenProxy",
+      "runtimeCodeHash": "0xb5f0376f6da5c73d00d17f32f951a5dfb3f1167e55ad4db8d45c1e551aafbf11"
+    },
+    "gatewayImplementation": {
+      "address": "0xE84c70D76a2Bce390FB35AF148769D3E2Bd95677",
+      "artifact": "RewardClaimGateway",
+      "runtimeCodeHash": "0xac4229e896ba3a978009d3eb1f945d168166631baf850e61a4b65dfd39690c5f"
+    },
+    "gateway": {
+      "address": "0xbA746B90CE3612905AE51328eE541C22cC382878",
+      "artifact": "RewardClaimGatewayProxy",
+      "runtimeCodeHash": "0x64c92a5bb0f6f86451419b4715172df5bb2259ab3f00c3c55f23b0788d3a447a"
+    }
+  },
+  "journal": {
+    "deploy:tokenImplementation": {
+      "nonce": 63,
+      "hash": "0x976ddb31b6498eb705bb0cb2a0cf1b638cb4af73c27a9e6afd4092ed95312594",
+      "blockNumber": "39884697",
+      "blockHash": "0x4ca48e1f56d495b2275ed3557088242e53be2a92b2206ca88331e99c8861a10e"
+    },
+    "deploy:token": {
+      "nonce": 64,
+      "hash": "0xc61b0e205158206037fa5101be6b3cf5ff1947b5d309fdb8aa74a70868bfae59",
+      "blockNumber": "39885053",
+      "blockHash": "0x6bbefee5cf184bf864dc50e8ab2e66e10ba3ddf223af630d6b63ce2992fc1311"
+    },
+    "deploy:gatewayImplementation": {
+      "nonce": 65,
+      "hash": "0xbdbdf4f87c26644fc7c14fb95df3e2a2e0100765eece6ca93f0b5a7a9cb22544",
+      "blockNumber": "39885169",
+      "blockHash": "0xfeeea0e950d4149ab975d4d389435fea3c47e7cff6ba2056ef16cc4aafa5cacb"
+    },
+    "deploy:gateway": {
+      "nonce": 66,
+      "hash": "0xca63dd74901f2df420dae1f3521b5e669d4c80c8e730872398401016c3a9514b",
+      "blockNumber": "39885236",
+      "blockHash": "0x1e7eb018cd904f3e293486dda6d227a12de0ff4dcda6e0087bd428b4cd209904"
+    },
+    "bindGateway": {
+      "nonce": 67,
+      "hash": "0x2804290ad839c530e50fe6149ac6e67bbb2e5817fcb3a8dc149a56aef8ec99bb",
+      "blockNumber": "39885317",
+      "blockHash": "0xe6a8c95389916975e35badf2ee0c81e5228dab38f34426b587cb9e889069e1bc"
+    },
+    "handoff:token": {
+      "nonce": 68,
+      "hash": "0xfdc3894ec229e4e32674bc36b0e37e10fe7cba8cdd1b30d7e1874fa8821bbe0d",
+      "blockNumber": "39885419",
+      "blockHash": "0x59d6841dff1e40ce2bbaf667c149b372b514cab5eec89cfdf4e93c74aec11642"
+    },
+    "handoff:gateway": {
+      "nonce": 69,
+      "hash": "0x236988d065cfc28fd6cb1e998dccadd715d69084db85839ad2c3559223753cd9",
+      "blockNumber": "39885420",
+      "blockHash": "0x7a3d7ec25bfc31d5fe118cf632d12b19a0896500f4caaced01de2e8443dfaf24"
+    }
+  },
+  "status": "READY_PAUSED"
+}

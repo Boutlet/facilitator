@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "targets": {
+    "token": "contracts/BOUTToken.sol:BOUTToken",
+    "gateway": "contracts/RewardClaimGateway.sol:RewardClaimGateway"
+  },
+  "files": {
+    "solc-0_8_28-426791a4dadba0fd72828f276ff40fc338ade55b.json": "7a98af3dbe85dadaa27978076fec5046d6d967b112c3dbe3982699cc411eba53",
+    "solc-0_8_28-426791a4dadba0fd72828f276ff40fc338ade55b.output.json": "7371d9888f7d16e190455670b3ded76520ff29ad64037cc67efcbf1ba9b15bbf",
+    "solc-0_8_28-b27c0a542f50b5076416381aca999d6868415e96.json": "5cfebc03c007afdeb3057485f450ce2e357edb815808b1abb0f148dbda4dd20e",
+    "solc-0_8_28-b27c0a542f50b5076416381aca999d6868415e96.output.json": "b43ec043b031038aa0fe0d987f9916f93618854b5b2272c642d1507b7572e5a1"
+  },
+  "contracts": {
+    "contracts/BOUTToken.sol:BOUTToken": {
+      "artifactHash": "0x572b1aee8f88ca85643504e4c872ce44fb847c09417ef4b138a04c9d011fb107",
+      "compilerVersion": "0.8.28+commit.7893614a"
+    },
+    "contracts/RewardClaimGateway.sol:RewardClaimGateway": {
+      "artifactHash": "0x8198ff803ee94dd9d1b7b451f8d240ab92d50cf1af7fbadfc815db394fba15a9",
+      "compilerVersion": "0.8.28+commit.7893614a"
+    }
+  }
+}
