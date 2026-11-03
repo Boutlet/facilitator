@@ -4,6 +4,7 @@ import { getRedisJson, RedisClientOf, setRedisJson } from '~/db/redis/redis';
 import { AlreadyExistsException, UnauthorizedException } from '~/lib/exceptions';
 import type { Handler } from '~/lib/module-factory';
 import { env } from '~/lib/utils';
+import { parsePaymentAssetsV3 } from '~/lib/x402/assets';
 import { NETWORK, SCHEME, X402_VERSION } from '~/lib/x402/constants';
 import { settlePayment, verifyPayment } from '~/lib/x402/facilitator';
 import type { PaymentPayload, PaymentRequirements } from '~/lib/x402/types';
@@ -23,7 +24,10 @@ const SETTLE_LOCK_TTL = 120;
 //   (FACILITATOR_API_KEY 미설정 시 개발 편의를 위해 통과)
 const assertApiKey = (apiKey?: string) => {
   const expected = env('FACILITATOR_API_KEY', '');
-  if (expected && apiKey !== expected) {
+  if (
+    (!expected && parsePaymentAssetsV3().length > 0) ||
+    (expected && apiKey !== expected)
+  ) {
     throw new UnauthorizedException('Invalid facilitator API key');
   }
 };
@@ -35,6 +39,18 @@ export const handleGetSupported: Handler<typeof getSupportedSchema> = async (
 ) => {
   reply.status(200).send({
     kinds: [{ x402Version: X402_VERSION, scheme: SCHEME, network: NETWORK }],
+    assets: parsePaymentAssetsV3()
+      .filter((asset) => asset.enabled)
+      .map((asset) => ({
+        address: asset.address,
+        symbol: asset.symbol,
+        decimals: asset.decimals,
+        routerAddress: asset.routerAddress,
+        routerVersion: asset.routerVersion,
+        eip712Name: asset.eip712Name,
+        eip712Version: asset.eip712Version,
+        minPaymentAtomic: asset.minPaymentAtomic.toString(),
+      })),
   });
 };
 
@@ -60,7 +76,8 @@ export const handleSettle: Handler<typeof settleSchema> = async (request, reply)
 
   const { from, to, value, validAfter, validBefore, nonce } =
     paymentPayload.payload.authorization;
-  const { postId, paywallKey, purchaseId, creator } = paymentRequirements.extra ?? {};
+  const { postId, paywallKey, purchaseId, checkoutId, creator } =
+    paymentRequirements.extra ?? {};
 
   // 캐시 hit도 원래 정산과 동일한 요청에만 성공을 반환해야 한다. payer+nonce만
   // 사용하면 변조된 post/purchase/creator 요청이 검증 전에 성공 캐시를 재사용할
@@ -77,6 +94,8 @@ export const handleSettle: Handler<typeof settleSchema> = async (request, reply)
         postId,
         paywallKey,
         purchaseId,
+        checkoutId,
+        network: paymentRequirements.network,
         creator: creator?.toLowerCase(),
         asset: paymentRequirements.asset.toLowerCase(),
         payTo: paymentRequirements.payTo.toLowerCase(),
@@ -107,7 +126,14 @@ export const handleSettle: Handler<typeof settleSchema> = async (request, reply)
   }
 
   try {
-    const result = await settlePayment(paymentPayload, paymentRequirements);
+    const pendingKey = `${resultKey}:broadcast`;
+    const pending = await getRedisJson<{ transaction: `0x${string}` }>(pendingKey);
+    const result = await settlePayment(paymentPayload, paymentRequirements, {
+      pendingHash: pending?.transaction,
+      onBroadcast: async (transaction) => {
+        await setRedisJson(pendingKey, { transaction });
+      },
+    });
     if (result.success && result.transaction) {
       await setRedisJson(
         resultKey,

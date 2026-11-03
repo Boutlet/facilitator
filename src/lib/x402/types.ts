@@ -6,7 +6,7 @@ import type { Address, Hex } from 'viem';
 export interface ExactEvmAuthorization {
   from: Address;
   to: Address; // 반드시 RevenueRouter 주소
-  value: string; // 6 decimals 정수 문자열
+  value: string; // token atomic integer string
   validAfter: string; // unix seconds
   validBefore: string; // unix seconds
   nonce: Hex; // bytes32, RevenueRouter.settlementNonce() 결과
@@ -39,6 +39,7 @@ export interface PaymentRequirements {
     postId?: string; // boutlet 포스트 UUID
     paywallKey?: string; // 결제 대상 paywall 블록 key
     purchaseId?: string; // 결제 시도 식별자 (리소스 서버 발급, 시도마다 고유)
+    checkoutId?: string;
     creator?: Address; // 매출을 수령할 포스트 크리에이터
   };
 }

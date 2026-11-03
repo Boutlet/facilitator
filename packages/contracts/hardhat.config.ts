@@ -72,6 +72,11 @@ export default defineConfig({
       type: 'edr-simulated',
       chainType: 'l1',
     },
+    hardhatGiwaTest: {
+      type: 'edr-simulated',
+      chainType: 'l1',
+      chainId: 91342,
+    },
     hardhatOp: {
       type: 'edr-simulated',
       chainType: 'op',

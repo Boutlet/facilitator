@@ -1,6 +1,7 @@
 import type { Hex } from 'viem';
 import { keccak256, toHex, verifyTypedData } from 'viem';
 
+import { resolvePaymentAssetV3, v3VaultAddress } from './assets';
 import { facilitatorAccount, giwaSepolia, publicClient, walletClient } from './chain';
 import {
   eip712Domain,
@@ -13,6 +14,8 @@ import {
   tusdcAddress,
   X402_VERSION,
 } from './constants';
+import { settlePaymentV3, type V3Client, verifyPaymentV3 } from './facilitator-v3';
+import { reserveGasBudget } from './gas-budget';
 import type {
   PaymentPayload,
   PaymentRequirements,
@@ -39,6 +42,18 @@ export const verifyPayment = async (
   paymentPayload: PaymentPayload,
   paymentRequirements: PaymentRequirements,
 ): Promise<VerifyResult> => {
+  const v3Asset = resolvePaymentAssetV3(
+    paymentRequirements.asset,
+    paymentRequirements.payTo,
+  );
+  if (v3Asset)
+    return verifyPaymentV3(paymentPayload, paymentRequirements, v3Asset, {
+      client: publicClient() as unknown as V3Client,
+      vault: v3VaultAddress(),
+      account: facilitatorAccount(),
+    });
+  if (paymentRequirements.extra?.checkoutId)
+    return { isValid: false, invalidReason: 'unsupported_v3_asset' };
   const { scheme, network, payload } = paymentPayload;
   const { authorization: auth, signature } = payload ?? {};
 
@@ -211,7 +226,22 @@ const findSettledTransaction = async (
 export const settlePayment = async (
   paymentPayload: PaymentPayload,
   paymentRequirements: PaymentRequirements,
+  options: { onBroadcast?: (hash: Hex) => Promise<void>; pendingHash?: Hex } = {},
 ): Promise<SettleResult> => {
+  const v3Asset = resolvePaymentAssetV3(
+    paymentRequirements.asset,
+    paymentRequirements.payTo,
+  );
+  if (v3Asset)
+    return settlePaymentV3(paymentPayload, paymentRequirements, v3Asset, {
+      client: publicClient() as unknown as V3Client,
+      vault: v3VaultAddress(),
+      account: facilitatorAccount(),
+      send: (call) =>
+        walletClient().writeContract({ ...call, chain: giwaSepolia } as never),
+      reserveBudget: reserveGasBudget,
+      ...options,
+    });
   const { postId, paywallKey, purchaseId, creator } = paymentRequirements.extra ?? {};
   if (!postId || !paywallKey || !purchaseId || !creator) {
     return { success: false, errorReason: 'missing_binding_fields', network: NETWORK };

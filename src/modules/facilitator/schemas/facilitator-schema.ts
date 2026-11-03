@@ -58,6 +58,7 @@ const paymentRequirementsSchema = {
         postId: { type: 'string', minLength: 1 },
         paywallKey: { type: 'string', minLength: 1 },
         purchaseId: { type: 'string', minLength: 1 },
+        checkoutId: { type: 'string', minLength: 1 },
         creator: { type: 'string', pattern: ADDRESS_PATTERN },
       },
     },
@@ -96,6 +97,22 @@ export const getSupportedSchema = {
     200: {
       type: 'object',
       properties: {
+        assets: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              address: { type: 'string' },
+              symbol: { type: 'string' },
+              decimals: { type: 'integer' },
+              routerAddress: { type: 'string' },
+              routerVersion: { type: 'integer' },
+              eip712Name: { type: 'string' },
+              eip712Version: { type: 'string' },
+              minPaymentAtomic: { type: 'string' },
+            },
+          },
+        },
         kinds: {
           type: 'array',
           items: {
