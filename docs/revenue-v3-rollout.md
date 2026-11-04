@@ -218,7 +218,7 @@ yarn build
 ### 5.1 신규 계약만 배포
 
 1. 별도 스테이징 환경에서 먼저 같은 순서를 리허설한다. 기존 운영 Vault/Router에 pause나 upgrade를 보내지 않는다.
-2. Facilitator의 안전한 배포 환경에 위 JSON, stake bounds, signer/treasury/facilitator 주소를 설정한다. `GIWA_DEPLOYER_PRIVATE_KEY`는 배포에만 사용한다. `VAULT_OWNER_ADDRESS`, `ROUTER_OWNER_ADDRESS`를 최종 멀티시그로 지정한다. `GIWA_CURATION_V3_VAULT_ADDRESS`는 최초 배포 전 비워둔다.
+2. Facilitator의 안전한 배포 환경에 위 JSON, stake bounds, signer/treasury/facilitator 주소를 설정한다. `GIWA_DEPLOYER_PRIVATE_KEY`는 배포에만 사용한다. `VAULT_OWNER_ADDRESS`, `ROUTER_OWNER_ADDRESS`를 최종 멀티시그로 지정한다. `GIWA_CURATION_V3_VAULT_ADDRESS`는 최초 배포 전 비워둔다. 이전 실행이 볼트만 배포하고 멈췄다면 그 볼트 주소를 넣고 같은 명령을 다시 실행한다. 스크립트는 그 볼트를 검증한 뒤 남은 설정만 이어가고, 이미 같은 값이면 거래를 다시 보내지 않는다. 배포 계정이 같은 토큰·볼트·트레저리로 이미 만든 라우터 프록시가 있으면 그 프록시를 다시 사용한다.
 3. `hardhat.config.ts`는 `facilitator/.env`를 로드한다. 명령 실행 환경이 대상 체인의 설정인지 확인한다.
 
 ```sh
@@ -226,7 +226,7 @@ cd /Users/sjjin/Desktop/boutlet-dev/facilitator
 yarn workspace contracts deploy:revenue-v3:giwa
 ```
 
-스크립트가 Vault V3 하나, 토큰별 Router V2 구현·프록시를 새로 배포하고 스테이크/결제 허용 목록, canonical Router, Facilitator 권한을 설정한다. 출력의 각 txHash, Vault 주소, Router **프록시** 주소, 구현 주소, 시작 블록, 완성된 JSON을 배포 기록에 저장한다. 중간 실패 시 이미 전송된 트랜잭션을 먼저 확인하고 이어서 처리한다. 전체 스크립트를 무작정 재실행하지 않는다.
+스크립트가 Vault V3 하나, 토큰별 Router V2 구현·프록시를 새로 배포하고 스테이크/결제 허용 목록, canonical Router, Facilitator 권한을 설정한다. 출력의 각 txHash, Vault 주소, Router **프록시** 주소, 구현 주소, 시작 블록, 완성된 JSON을 배포 기록에 저장한다. 중간에 멈췄으면 출력된 볼트 주소를 `GIWA_CURATION_V3_VAULT_ADDRESS`에 저장한 뒤 같은 명령을 다시 실행한다. 주소가 비어 있는 상태에서 다시 실행하면 새 볼트가 배포된다.
 
 4. 소유권 이전이 요청된 경우 각 최종 소유자가 `acceptOwnership()`을 실행한다. Vault와 각 Router의 `owner/pendingOwner`를 확인한다. 배포 계정에 최종 운영 권한을 남기지 않는 구성을 권장한다.
 5. 출력된 주소·JSON과 bounds를 설정하고 읽기 전용 검사를 실행한다.
