@@ -6,7 +6,7 @@ V2 legacy posts, `RevenueRouter`, and `CurationVault` remain active without chan
 
 - One `CurationVaultV3` accepts authorized USDC or BOUT stake per post. The first successful stake permanently fixes that post's stake token, including after all positions exit. Separate per-token stake bounds apply in atomic units.
 - Each payment asset has one active token-specific `RevenueRouterV2`. Its `token()` is immutable. The V3 vault has separate stake and payment allowlists. `routerForToken(token)` is the canonical authorized router for a payment asset.
-- `CurationVaultV3.VERSION()` returns `3`; `RevenueRouterV2.VERSION()` returns `2`.
+- `CurationVaultV3.VERSION()` returns `3`; `RevenueRouterV2.VERSION()` returns `2`. Both expose `REVENUE_POLICY() == 2`; the vault exposes `RESERVE_RELEASE_DURATION() == 604800` seconds.
 - At most eight distinct payment assets may ever be registered with a vault. Disabling an asset does not free a slot because its historical claims remain available. Disable its canonical router with `setRouter(router,false)` and then disable the payment asset with `setPaymentAsset(token,false)`; historical rewards remain claimable. The read-only check expects a disabled payment asset to have no active canonical router.
 
 ## Vault ABI
@@ -24,6 +24,7 @@ function usedCheckoutIds(bytes32 checkoutId) external view returns (bool);
 function stakeTokenOf(bytes32 postId) external view returns (address);
 function creatorOf(bytes32 postId) external view returns (address);
 function hasActiveStake(bytes32 postId) external view returns (bool);
+function isRegistered(bytes32 postId) external view returns (bool);
 function pools(bytes32 postId) external view returns (address creator, address stakeToken, uint64 registeredAt, uint64 lastSequence, uint64 activeStakerCount, uint256 totalPrincipal, uint256 totalWeight);
 function positions(bytes32 postId, address curator) external view returns (uint256 amount, uint256 weight, uint64 sequence, uint64 withdrawalAvailableAt, PositionState state);
 function stakeDigest(bytes32 postId, address creator, address curator, address stakeToken, uint256 amount, uint256 deadline, bytes32 nonce) external view returns (bytes32);
@@ -33,13 +34,14 @@ function requestExit(bytes32 postId) external;
 function finalizeExit(bytes32 postId) external;
 function emergencyExit(bytes32 postId) external;
 function pendingReward(bytes32 postId, address curator, address rewardToken) external view returns (uint256);
+function previewRewardPool(bytes32 postId, address rewardToken) external view returns (uint256 queuedReserve, uint256 streamRemaining, uint256 remainingActiveSeconds, uint256 totalFunded, uint256 totalAllocated, uint256 totalClaimed);
 function claim(bytes32 postId, address rewardToken) external;
 function claimFor(bytes32 postId, address curator, address rewardToken) external;
 function consumeCheckoutId(bytes32 checkoutId) external;
-function notifyRevenue(bytes32 postId, uint256 amount) external;
+function notifyRevenue(bytes32 postId, address creator, uint256 amount) external;
 ```
 
-The first successful stake snapshots the stake asset's min/max bounds in `postStakeBounds`; later global bound changes affect only new posts. Disabling a stake asset still stops new positions in existing posts.
+The first successful stake snapshots the stake asset's min/max bounds in `postStakeBounds`; later global bound changes affect only new posts. A payment before any stake binds the post creator but leaves `stakeTokenOf(postId) == address(0)`, `isRegistered(postId) == false`, and the stake bounds unset. Disabling a stake asset still stops new positions in existing posts.
 
 The EIP-712 domain is `Boutlet CurationVault` version `3`, current chain ID, and V3 vault address. The signed type is:
 
@@ -81,19 +83,23 @@ keccak256(abi.encode(
 ))
 ```
 
-With active curation the split is 90% creator / 7% curator vault / 3% treasury, subject to atomic-unit rounding. Without active curation it is 97% creator / 3% treasury. The treasury receives the rounding remainder.
+Every settlement uses 90% creator / 7% curator vault / 3% treasury, subject to atomic-unit rounding; the treasury receives the rounding remainder. A payment with no active stake puts its 7% share into a reserve for that post and payment asset. The first stake starts releasing that reserve over seven **active stake days**. The stream pauses when no stake is active and resumes with the same remaining time on restake. Further payments while no stake is active join one queued tranche, which begins only after the current tranche completes. Payments while stake is active are allocated immediately. `pendingReward` and `previewRewardPool` include release accrued through the current block timestamp. `totalFunded - totalClaimed` remains in the vault reserve until claimed; `totalAllocated` includes immediate allocations and streamed reserve releases.
 
 ## Events
 
 ```solidity
 event PostRegistered(bytes32 indexed postId, address indexed creator, address indexed firstCurator, address stakeToken, uint64 registeredAt);
+event RevenuePoolInitialized(bytes32 indexed postId, address indexed creator);
 event Staked(bytes32 indexed postId, address indexed curator, address indexed stakeToken, uint256 amount, uint256 weight, uint64 sequence);
 event RevenueNotified(bytes32 indexed postId, address indexed rewardToken, uint256 amount, uint256 totalWeight);
+event RevenueAllocated(bytes32 indexed postId, address indexed rewardToken, uint256 amount, bool fromReserve);
 event Claimed(bytes32 indexed postId, address indexed curator, address indexed rewardToken, uint256 reward);
 event ExitRequested(bytes32 indexed postId, address indexed curator, uint64 withdrawalAvailableAt);
 event Exited(bytes32 indexed postId, address indexed curator, address indexed stakeToken, uint256 principal);
 event Settled(bytes32 indexed postId, bytes32 indexed paywallKey, address indexed payer, bytes32 purchaseId, bytes32 checkoutId, address token, address creator, uint256 value, uint256 creatorAmount, uint256 curatorAmount, uint256 treasuryAmount, bool curationActive);
 ```
+
+`RevenuePoolInitialized` fires on the first creator binding, whether payment or stake comes first. `PostRegistered` fires only on the first successful stake. `RevenueNotified` records a positive curator share deposited, including deposits with `totalWeight == 0`; `RevenueAllocated` records the amount indexed to active stake, distinguishing streamed reserves with `fromReserve == true`.
 
 ## Operator configuration
 

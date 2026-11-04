@@ -1,4 +1,4 @@
-# 다중 토큰 결제·큐레이션 V3 배포 및 운영 가이드
+# 다중 토큰 결제·큐레이션 V3 배포 및 운영 가이드 — 고정 90/7/3·7일 재원 배분
 
 대상: `/Users/sjjin/Desktop/boutlet-dev`의 `facilitator`, `server`, `worker`, `web-app`. 같은 GIWA Sepolia 체인(`91342`)에서 사용하는 신규 배포다. 이 구현 작업에서는 실체인 배포, 운영 환경변수 수정, 실제 DB 마이그레이션을 실행하지 않았다.
 
@@ -20,7 +20,9 @@ flowchart LR
 - 첫 **성공한 서버 승인 스테이크**가 게시물의 스테이크 토큰과 최소·최대 원금을 고정한다. 모두 출금해도 이 토큰과 한도는 유지된다. BOUT 스테이크 게시물에서 tUSDC 결제를 받을 수 있고, 반대도 가능하다.
 - 스테이크 허용 목록과 결제 허용 목록은 별개다. 이후 스테이크 토큰을 비활성화하면 해당 토큰의 신규 포지션이 중단된다. 기존 원금 출금·보상 청구 권리는 유지된다.
 - 같은 게시물의 지분은 선택된 스테이크 토큰으로만 계산한다. 기존 순서 가중치(`amount × priorityBps(sequence) / 10000`)를 적용하고, 보상 누적 인덱스·미청구액은 결제 토큰마다 분리한다. 환율 변환이나 서로 다른 토큰 수량 합산은 하지 않는다.
-- 활성 지분이 있으면 결제 토큰으로 90/7/3, 없으면 97/0/3이다. 원자 단위 내림 오차는 플랫폼 몫에 귀속된다. 예: 100 BOUT 결제 → 창작자 90 BOUT, 보상 7 BOUT, 플랫폼 3 BOUT.
+- 활성 지분 유무와 관계없이 결제 토큰으로 항상 **창작자 90% / Vault 큐레이터 재원 7% / 플랫폼 3%**를 정산한다. 원자 단위 내림 오차는 플랫폼 몫에 귀속된다. 예: 100 BOUT 결제 → 창작자 90 BOUT, Vault 7 BOUT, 플랫폼 3 BOUT.
+- 첫 스테이크 전에도 결제가 가능하다. 결제는 게시물의 creator만 바인딩하고, **스테이크 토큰·최초 스테이크 순번·스테이크 한도를 결정하지 않는다.** 활성 지분이 없는 동안의 7%는 해당 게시물·결제 토큰의 대기 재원이다.
+- 첫 활성 스테이크가 생기면 누적 재원을 **활성 지분이 존재하는 시간 604,800초(7일)**에 걸쳐 배분한다. 첫 참여 직후 누적액 전액을 claim할 수 없다. 활성 지분이 있는 동안 새로 들어오는 결제의 7%는 현재 지분에 즉시 배분한다.
 - `requestExit`부터 지분이 제거되고 대기기간 후 `finalizeExit`는 **원금만** 반환한다. 보상은 토큰별 `claim(postId, rewardToken)`으로 따로 받는다. 출금·재참여 후에도 기존 미청구액은 유지된다.
 - 같은 구매의 여러 결제 토큰 시도는 공통 `checkoutId`, 개별 `purchaseId`를 사용한다. 모든 V3 Router가 공유 Vault에서 checkout을 소비하므로 한 checkout의 두 토큰 동시 정산이 원자적으로 차단된다.
 - 기존 게시물은 저장된 Vault V2/Router V1을 계속 쓴다. 기존 원금이나 게시물을 V3로 자동 이전하지 않는다.
@@ -30,18 +32,47 @@ flowchart LR
 
 가스 대납 범위는 x402 **결제 정산**이다. 스테이크/원금 출금/수익 claim 트랜잭션의 가스는 현재 큐레이터가 부담한다. permit은 approve 트랜잭션을 줄이는 기능이며 가스 대납 기능은 아니다. 이 BOUT 수익 claim은 별도의 RewardClaimGateway 시즌 보상 민팅과 무관하다.
 
+### 1.1 7일 배분의 정확한 의미
+
+- 7일은 개인별 잠금 기간이나 달력상의 만료일이 아니라 **풀에 활성 가중치가 있는 시간**이다. 마지막 큐레이터의 `requestExit` 즉시 배분 시계를 멈춘다. 원금 출금 대기 중인 포지션에는 새 보상이 배분되지 않는다.
+- 재참여하면 기존 배분 총액·이미 배분한 금액·경과 시간을 유지한 채 이어간다. 참여 또는 결제마다 7일을 다시 시작하지 않는다.
+- 중단 중 추가된 수익은 별도의 대기 잔액에 합산한다. 기존 배분이 완료되면 대기 잔액으로 다음 7일 배분을 시작한다. 토큰마다 진행 중 배분 1개와 대기 잔액 1개만 유지하므로 과거 기간을 무한 순회하지 않는다.
+- 배분 목표는 `floor(배분총액 × 경과활성초 / 604800)`이다. 이전 배분 목표와의 차액만 보상 인덱스에 넣어 잦은 claim/checkpoint로 배분 기간이나 총액이 달라지지 않게 한다. 지분 변경 직전에 기존 가중치로 정산한다.
+- 정산 비율의 내림 잔여금은 트레져리에 가지만, **큐레이터 지분 인덱스의 정수 나눗셈 나머지는 Vault에 남는다.** 지분 변경에 따라 원자 단위의 claim dust가 남을 수 있다. 배분 기간 종료가 모든 개인의 반올림 나머지까지 즉시 지급한다는 뜻은 아니며, 해당 잔액도 `totalRewardReserve = funded - claimed`에 포함해 보호한다.
+- 기존 순번 우대(첫째 2배, 둘째 1.5배)는 유지한다. 먼저 참여한 사람은 먼저 발생한 보상과 높은 단위 스테이크 가중치를 갖지만, 확정 수익률이나 홍보 성과를 보장하지 않는다.
+- 아무도 스테이크하지 않으면 재원은 계속 보관된다. 게시물 삭제, 결제 자산 비활성화, Vault pause 때문에 재원이 자동으로 creator/treasury에 반환되지는 않는다. 등록된 경제 토큰의 운영자 임의 회수도 불가능하다.
+- 결제 토큰 비활성화는 새 입금을 중단한다. 기존 재원의 배분과 claim은 유지한다. 스테이크 토큰이 비활성화되어 재참여할 수 없는 경우에는 재개를 위해 해당 스테이크 자산을 다시 허용해야 한다.
+- `pause()`는 신규 stake를 막는 기존 운영 제어다. 이미 활성 지분이 존재하면 배분 시간은 계속 진행한다. 배분 시계를 멈추는 조건은 `totalWeight == 0`이다. 모든 사용자가 emergencyExit하면 마지막 활성 지분 제거 시점에 정지한다.
+
+예: 큐레이터 없이 70 USDC 적립 → A 첫 스테이크 → 활성 하루 후 A 보상 약 10 USDC → A 출금 요청 → 달력상 일주일이 지나도 남은 60 USDC와 활성 6일은 그대로 → 새 참여 시 이어 배분. 다른 사람이 중간 참여하면 이후 배분액만 현재 가중치로 나눈다.
+
+### 1.2 정책 식별과 미배포 V3 경계
+
+이번 코드는 미배포 V3 후보를 완성하는 변경이다. 계약 ABI 버전은 Vault `VERSION=3`, Router `VERSION=2`를 유지하되, **양쪽 `REVENUE_POLICY=2`와 Vault `RESERVE_RELEASE_DURATION=604800`을 반드시 확인**한다. 7일은 계약 상수이며 환경변수나 운영자 변경 함수로 바꿀 수 없다. 신규 서비스의 정책 검증은 이전 97/3 V3 후보를 거절한다.
+
+기존 Vault V2/Router V1 게시물은 기존 정책과 주소를 유지한다. 만약 이전 V3 후보를 이미 외부에서 배포·사용했다면 이 가이드를 단순 인플레이스 업그레이드로 실행하지 않는다. Vault는 비업그레이드형이고 Router도 Vault 변경을 금지한다. 기존 계약·서비스의 claim/exit 경로를 유지하며 새 Vault/Router 및 배포별 manifest/version dispatch를 별도로 준비해야 한다. 이미 크리에이터에게 지급된 과거 97%는 회수하거나 새 재원으로 소급 계상하지 않는다.
+
+### 1.3 원장과 공개 화면
+
+`RevenueNotified`는 실제 입금, `RevenueAllocated`는 개인 지분에 배분되는 금액이다. 재원 배분을 매출 입금으로 다시 세지 않는다. 첫 결제의 `RevenuePoolInitialized`와 첫 스테이크의 `PostRegistered`도 별개다. `Settled.curationActive=false`와 `curatorAmount>0` 조합은 정상이다.
+
+Worker는 동일 블록의 `previewRewardPool` 결과로 `queuedReserveAtomic`, `streamRemainingAtomic`, `remainingActiveSeconds`, `accruedAtomic`(총입금), `totalAllocatedAtomic`, `claimedAtomic`을 함께 저장한다. 이벤트 금액을 이 snapshot 총액에 다시 더하지 않는다. 시간만 지나도 preview가 증가하므로 API/Web의 최신 온체인 조회가 현재 claim 가능액의 기준이다. DB fallback은 마지막 인덱싱 시점의 조회임을 표시한다.
+
+공개 화면은 로그인·지갑 연결 전에도 토큰별 풀 재원과 배분 정책을 보여준다. 풀의 미배분 재원과 내 청구 가능액은 구분한다. 서로 다른 토큰을 단순 합산하거나 누적 재원을 개인의 즉시 지급 보상처럼 표시하지 않는다.
+
 ## 2. 변경 파일과 버전 경계
 
-| 영역        | 주요 위치                                                                                  | 역할                                                    |
-| ----------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| 계약        | `facilitator/packages/contracts/contracts/CurationVaultV3.sol`, `RevenueRouterV2.sol`      | 공유 지분, 자산별 보상, checkout 소비, 토큰별 Router    |
-| 계약 도구   | `packages/contracts/scripts/deploy-revenue-v3.ts`, `check-revenue-v3.ts`                   | 신규 배포와 읽기 전용 구성 검증                         |
-| 인터페이스  | `facilitator/packages/contracts/docs/revenue-v3-interface.md`                              | ABI, EIP-712 타입, 이벤트                               |
-| Facilitator | `facilitator/src/lib/x402/{assets,facilitator-v3,gas-budget}.ts`                           | 자산 라우팅, 서명·온체인 구성 검증, 가스 정책, 재시도   |
-| Server      | `server/src/services/curation/`, `server/src/services/posts/`, `server/src/services/x402/` | 게시·구매·스테이크 승인·토큰별 claim API                |
-| DB          | `server/src/db/prisma/migrations/20261103120000_multi_asset_curation_v3/migration.sql`     | uint256 금액, 자산별 보상 원장, 버전·checkout 스냅샷    |
-| Worker      | `worker/src/modules/blockchain/{config,services}/`                                         | V2/V3 독립 cursor, 여러 Router 이벤트, 토큰별 잔액 대사 |
-| Web         | `web-app/app/routes/pages/post/post.tsx` 및 curation/payment 훅·컴포넌트                   | 토큰 선택, 고정 토큰 확인, 원금 종료, 토큰별 보상 청구  |
+| 영역        | 주요 위치                                                                                  | 역할                                                     |
+| ----------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| 계약        | `facilitator/packages/contracts/contracts/CurationVaultV3.sol`, `RevenueRouterV2.sol`      | 공유 지분, 자산별 보상, checkout 소비, 토큰별 Router     |
+| 계약 도구   | `packages/contracts/scripts/deploy-revenue-v3.ts`, `check-revenue-v3.ts`                   | 신규 배포와 읽기 전용 구성 검증                          |
+| 인터페이스  | `facilitator/packages/contracts/docs/revenue-v3-interface.md`                              | ABI, EIP-712 타입, 이벤트                                |
+| Facilitator | `facilitator/src/lib/x402/{assets,facilitator-v3,gas-budget}.ts`                           | 자산 라우팅, 서명·온체인 구성 검증, 가스 정책, 재시도    |
+| Server      | `server/src/services/curation/`, `server/src/services/posts/`, `server/src/services/x402/` | 게시·구매·스테이크 승인·토큰별 claim API                 |
+| DB          | `server/src/db/prisma/migrations/20261103120000_multi_asset_curation_v3/migration.sql`     | uint256 금액, 자산별 보상 원장, 버전·checkout 스냅샷     |
+| 재원 DB     | `server/src/db/prisma/migrations/20261104090000_curation_reserve_policy/migration.sql`     | 대기 재원·진행 중 배분·남은 활성 시간·누적 배분 snapshot |
+| Worker      | `worker/src/modules/blockchain/{config,services}/`                                         | V2/V3 독립 cursor, 여러 Router 이벤트, 토큰별 잔액 대사  |
+| Web         | `web-app/app/routes/pages/post/post.tsx` 및 curation/payment 훅·컴포넌트                   | 토큰 선택, 고정 토큰 확인, 원금 종료, 토큰별 보상 청구   |
 
 서버가 마이그레이션의 실행 주체다. Worker/Web의 Prisma 모델은 같은 스키마를 반영한 미러이며 별도로 같은 migration을 실행하지 않는다. DB 금액은 `NUMERIC(78,0)`, API 원자 단위는 정수 문자열이다. JS `Number` 또는 자산 간 합계로 변환하지 않는다.
 
@@ -68,7 +99,7 @@ flowchart LR
     "routerVersion": 2,
     "enabled": true,
     "minPaymentAtomic": "10000",
-    "maxGas": "600000",
+    "maxGas": "750000",
     "maxFeePerGasWei": "10000000000",
     "dailyGasBudgetWei": "10000000000000000"
   },
@@ -82,12 +113,14 @@ flowchart LR
     "routerVersion": 2,
     "enabled": true,
     "minPaymentAtomic": "1000000000000000000",
-    "maxGas": "600000",
+    "maxGas": "750000",
     "maxFeePerGasWei": "10000000000",
     "dailyGasBudgetWei": "10000000000000000"
   }
 ]
 ```
+
+예시 `maxGas=750000`은 결제 정산용이다. 로컬 정책 2 첫 활성 USDC 결제가 약 50만 gas이고 Facilitator는 추정치에 20% 여유를 더하므로, 이전 600,000 상한은 경계에 가깝다. 실제 체인에서 측정 후 확정한다. 큐레이터의 stake/exit는 별도 트랜잭션이며, 보상 자산 8개의 시간 배분을 갱신하는 exit는 이 정산용 상한보다 많은 gas를 사용할 수 있다.
 
 위 배열은 `GIWA_PAYMENT_ASSETS_JSON`이다. **배포 입력에서만** `routerAddress:null`을 허용한다. 실행 후 출력된 실제 Router 프록시 주소로 반드시 교체한다.
 
@@ -202,11 +235,11 @@ yarn workspace contracts deploy:revenue-v3:giwa
 yarn workspace contracts check:revenue-v3:giwa
 ```
 
-버전, 토큰, Vault 연결, signer, treasury, Facilitator 권한, 도메인과 decimals, 허용 목록·한도가 일치해야 한다. 탐색기 소스 검증과 프록시 구현 주소 기록도 완료한다. 실제 BOUT 배포본이 EIP-3009 경로를 지원하고 전송이 pause되어 있지 않은지 스모크 결제로 확인한다.
+버전, **REVENUE_POLICY=2(양쪽), RESERVE_RELEASE_DURATION=604800(Vault)**, 토큰, Vault 연결, signer, treasury, Facilitator 권한, 도메인과 decimals, 허용 목록·한도가 일치해야 한다. 탐색기 소스 검증과 프록시 구현 주소 기록도 완료한다. 실제 BOUT 배포본이 EIP-3009 경로를 지원하고 전송이 pause되어 있지 않은지 스모크 결제로 확인한다. 정책 getter가 없는 이전 V3 후보는 새 서비스에 연결하지 않는다.
 
 ### 5.2 DB와 애플리케이션 반영
 
-1. DB 백업 및 복구 리허설, 큰 테이블의 `ALTER COLUMN TYPE` 잠금 시간을 스테이징에서 확인한다. 기존 int8 Prisma Client와 새 Decimal Client를 동시에 쓰지 않도록 짧은 점검 시간을 잡는다.
+1. DB 백업 및 복구 리허설, 큰 테이블의 `ALTER COLUMN TYPE` 잠금 시간을 스테이징에서 확인한다. 기존 int8 Prisma Client와 새 Decimal Client를 동시에 쓰지 않도록 짧은 점검 시간을 잡는다. 이미 다중 토큰 migration을 적용했다면 기존 migration을 수정하거나 다시 적용하지 않고 새 `20261104090000_curation_reserve_policy` 추가 migration만 적용한다. 처음 적용하는 DB는 두 migration을 순서대로 적용한다.
 2. 신규 게시·결제·스테이크 승인 요청을 중지하고 이미 제출된 정산을 확인한다. Server/Worker 및 같은 DB를 쓰는 Web 서버 프로세스를 중지한다. 온체인 기존 계약은 계속 존재하며 일괄 pause하지 않는다.
 3. **Server에서 한 번만** migration을 적용한다. 이 명령은 실제 DB를 변경한다.
 
@@ -218,7 +251,7 @@ yarn db:generate
 ```
 
 4. Worker/Web도 새 Prisma Client를 생성하고 새 코드로 빌드한다. Server/Worker에 동일한 자산 manifest를 설정한다. Server는 `CURATION_V3_NEW_POSTS_ENABLED=false`를 유지한다.
-5. Facilitator 새 코드를 배포하고 V3 설정과 내부 API 키를 적용한다. `/facilitator/supported`의 V3 자산/Router와 최소 결제액을 확인한다. `/verify`의 asset/domain/deployment mismatch가 없는지 확인한다. 가스 지갑을 충분히 충전한다. Redis의 broadcast hash·가스 예산 키가 재시작/eviction으로 사라지지 않도록 영속성과 백업 정책을 확인한다.
+5. Facilitator 새 코드를 배포하고 V3 설정과 내부 API 키를 적용한다. `/facilitator/supported`의 V3 자산/Router, 최소 결제액, `revenuePolicy:2`, `reserveReleaseDurationSeconds:604800`을 확인한다. `/verify`의 asset/domain/deployment mismatch가 없는지 확인한다. 첫 무스테이크 결제도 Vault 저장 작업이 추가되므로 실제 gas를 측정해 manifest `maxGas`와 일일 예산을 조정한다. 가스 지갑을 충분히 충전한다. Redis의 broadcast hash·가스 예산 키가 재시작/eviction으로 사라지지 않도록 영속성과 백업 정책을 확인한다.
 6. Worker를 시작한다. V2와 V3가 서로 다른 `onchainIndexerCursor` stream으로 진행해야 한다. `curation-v2-router-v1`, `curation-v3-router-v2`를 확인하고 신규 시작 블록부터 인덱싱되는지 확인한다. `CURATION_INDEXER=true` 및 GIWA 블록 구독도 켜져 있어야 한다.
 7. Server를 시작하고 기존 V2 게시물의 조회·결제·claim·출금 회귀 테스트를 수행한다. Web App을 배포해 V2와 V3 양쪽 ABI를 읽을 수 있게 한다.
 8. 스테이징 스모크를 완료한 뒤 Server의 `CURATION_V3_NEW_POSTS_ENABLED=true`를 마지막으로 적용한다. 그 이후 새 게시물만 V3 풀과 새 Router 옵션을 저장한다. 기존 게시물의 주소·버전 스냅샷은 그대로 둔다.
@@ -227,16 +260,21 @@ yarn db:generate
 
 새 테스트 게시물과 소액으로 다음을 확인한다. 수치 검증은 explorer receipt와 Worker DB를 함께 사용한다.
 
-| 스테이크 | 결제             | 기대 결과                              |
-| -------- | ---------------- | -------------------------------------- |
-| 없음     | tUSDC, BOUT 각각 | 97/0/3, V3 checkout은 소비됨           |
-| BOUT     | tUSDC            | BOUT 지분 기준으로 tUSDC 7% 적립·claim |
-| BOUT     | BOUT             | BOUT 원금/보상 원장 분리, 90/7/3       |
-| tUSDC    | BOUT             | tUSDC 지분 기준으로 BOUT 7% 적립·claim |
-| tUSDC    | tUSDC            | 기존과 같은 비율, 새 V3 원장 사용      |
+| 스테이크 | 결제             | 기대 결과                                                   |
+| -------- | ---------------- | ----------------------------------------------------------- |
+| 없음     | tUSDC, BOUT 각각 | 90/7/3, Vault 재원 적립·checkout 소비, 스테이크 토큰 미고정 |
+| BOUT     | tUSDC            | BOUT 지분 기준으로 tUSDC 7% 적립·claim                      |
+| BOUT     | BOUT             | BOUT 원금/보상 원장 분리, 90/7/3                            |
+| tUSDC    | BOUT             | tUSDC 지분 기준으로 BOUT 7% 적립·claim                      |
+| tUSDC    | tUSDC            | 기존과 같은 비율, 새 V3 원장 사용                           |
 
 추가 확인:
 
+- 첫 stake 전 서로 다른 결제 토큰의 재원이 각각 적립되고 개인 claim 가능액은 0인지 확인한다. 비로그인 화면에서 재원 총액·7일 배분 정책이 보이고 첫 stake 토큰 선택은 열려 있어야 한다.
+- 첫 stake 직후 누적 재원 전액 claim이 불가능하고, 활성 하루 후 예시 70 USDC의 약 10 USDC가 배분되는지 확인한다. 최초 토큰 선택·min/max bounds·sequence는 결제 전에 stake한 경우와 동일해야 한다.
+- 중간 참여자는 가입 전 배분을 받지 않는다. 마지막 활성 포지션이 exit 요청하면 남은 배분 시간이 정지하고, 중단 중 결제의 7%는 대기 재원에 추가되어야 한다. 재참여 시 기존 기간을 이어가고 완료 뒤 다음 대기 재원의 7일 배분을 시작한다.
+- 활성 지분이 있는 동안 새 결제의 7%는 현재 지분에 배분되며 기존 누적 재원의 종료 시점을 연장하지 않는다. 이미 배분된 미청구 보상은 exit·재참여 후에도 남아 있어야 한다.
+- 시간만 지나도 온체인 preview/개인 청구 가능액이 갱신되고, 뒤늦게 발생한 `RevenueAllocated` 이벤트가 총입금이나 배분액을 중복 증가시키지 않는지 확인한다.
 - 첫 stake를 다른 토큰으로 동시에 제출했을 때 한 토큰만 고정되고 다른 요청은 실패한다. UI를 갱신하면 고정 토큰이 표시된다.
 - 같은 checkout의 tUSDC/BOUT 서명을 동시에 제출해도 한 정산만 성공한다. 한 번 성공한 요청 재시도는 같은 tx를 반환하고 재결제하지 않는다.
 - 100 BOUT 이상을 결제·저장·조회했을 때 `100000000000000000000` 같은 정수 문자열이 유지되고 과학적 표기나 반올림이 없어야 한다.
@@ -244,6 +282,8 @@ yarn db:generate
 - 결제 토큰 비활성화 후 새 결제는 거절되지만 과거 claim은 가능하다. 스테이크 토큰 비활성화 후 신규 stake는 거절되지만 원금 출금은 가능하다.
 - BOUT 자체 전송 pause는 BOUT 지급을 실패시킬 수 있다. 다른 보상 토큰의 claim과 다른 토큰 원금 출금이 함께 막히지 않는지 확인한다.
 - Worker 재실행 시 보상 합계가 증가하지 않는다. 테스트 체인에서 재조직 후 원장이 canonical 이벤트에서 재구축되는지 확인한다.
+
+로컬 시뮬레이션의 시간 이동은 계약 테스트에서만 사용한다. 실제 GIWA의 `block.timestamp`를 임의로 앞당기거나 운영 계약의 7일 상수를 바꿔 스모크를 단축하지 않는다. 실체인에서는 즉시 정산/재원 적립/첫 stake를 먼저 확인하고, 하루·7일 경과 검증을 별도 릴리스 관찰 기록으로 남긴다.
 
 ## 6. 추가 토큰·비활성화 운영
 
@@ -273,11 +313,12 @@ yarn db:generate
 - Redis 가스 예산은 추정 gas × gas price를 UTC 일별로 원자적으로 예약하고 실패/미확정 건도 보수적으로 포함한다. OP 계열의 별도 L1 데이터 수수료 등 실제 총비용을 정확히 나타내는 회계 장부는 아니다. 실제 ETH 사용량도 감시하고 여유 예산을 둔다.
 - Facilitator의 EOA nonce manager는 프로세스 내부다. 동일 키를 여러 독립 제출 프로세스에서 동시에 사용하지 않는다. 수평 확장하려면 키 분리 또는 공유 nonce 할당을 추가한다.
 - DB의 NUMERIC 금액을 int8로 되돌리는 롤백은 하지 않는다. 이미 int8 범위를 넘는 BOUT 값이 존재할 수 있다. 롤백도 새 Decimal 스키마를 읽는 버전을 사용한다.
+- 정책 2 게시물은 97/3 구정책 계약으로 되돌리지 않는다. 서비스 장애 시 신규 트래픽을 중단하고 해당 Vault의 claim/exit를 유지한다. 추가 재원 컬럼도 삭제하지 않는다. 기존 재원을 creator/treasury로 반환하는 방식의 롤백은 제공하지 않는다.
 - Worker cursor/원장 직접 삭제는 정상적인 복구 절차가 아니다. 소스 이벤트와 canonical 여부를 확인하고 기존 재조직 재구축 경로를 사용한다. Worker 오류가 나더라도 블록/tx를 확인한 후 재시도하며 임의로 reward 합계를 수정하지 않는다.
 
-## 8. 검증 기록
+## 8. 이전 다중 토큰 구현 검증 기록 (정책 2 변경 전)
 
-2026-11-03 로컬 검증 결과:
+2026-11-03 로컬 검증 결과다. 아래 가스 수치는 정책 2 변경 전 기록이며 신규 가스 상한 산정에는 사용하지 않는다. 이번 변경의 결과는 9절에 기록한다.
 
 | 대상                        | 결과                                                                                                                                                                              |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -301,3 +342,35 @@ yarn test:curation:v3:migration
 ```
 
 실제 네트워크 배포와 운영 DB migration 결과는 별도의 릴리스 기록으로 남긴다. 실제 GIWA에서의 receipt gas와 OP 데이터 수수료는 배포 스모크 단계에서 별도로 측정한다.
+
+## 9. 고정 정산·7일 재원 정책 검증 기록
+
+2026-11-04 로컬 검증. 아래는 정책 2를 반영한 현재 코드의 결과다.
+
+| 대상                       | 결과                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Contracts 전체             | **238 통과**: Solidity 164, Node 74. production compile·TypeScript 통과                                                                                            |
+| V3 계약 집중 검증          | 21 통과. 신규 reserve fuzz는 256회 입력 실행. 무스테이크 적립, 첫 토큰 고정, 시간 배분, 중간 참여, 정지·재개, 다음 대기 배분, 잦은 checkpoint, 원금·보상 보존 검증 |
+| 실제 토큰·Facilitator 통합 | Circle tUSDC/BOUT 프록시의 스테이크 2종 × 결제 2종 및 사전 결제 후 첫 BOUT stake·7일 배분 통과. 로컬 chainId 91342 L1 EVM 시뮬레이션                               |
+| Facilitator                | **10 통과**, 빌드·변경 파일 ESLint 통과. 고정 비율 receipt, 정책 불일치 거절, 복구·중복 방지, 임시 Redis 예산 검증                                                 |
+| Server                     | **43 통과**: 격리 PGlite migration 1 + API/정산 회귀 42. 기존 결제 38 통과(일부 중복). Prisma 생성, 전체 tsc, tsc-alias 및 변경 파일 ESLint 통과                   |
+| Worker                     | **9 통과**, 빌드·변경 파일 ESLint 통과. 첫 결제 상태, 토큰별 절대 snapshot, lazy preview 이후 이벤트 중복 계상 방지, reorg 재구축 검증                             |
+| Web App                    | **129 통과**: 결제 57 + 큐레이션/관리자 72. 공개 재원·조회 출처·정책 검증·개인 지분/claim 분리 검증                                                                |
+| DB migration               | 기존 V3 migration을 수정하지 않고 새 SQL 추가. 기존 funded/claimed 보존, 신규 4개 컬럼의 0 기본값, uint256 정밀도·23개 NUMERIC(78,0) 컬럼 검증                     |
+| Prisma 정합성              | Server·Worker·Web의 관련 7개 모델에 대해 생성된 Prisma DMMF 구조가 일치함을 확인. 파일의 공백·속성 순서 차이는 유지                                                |
+
+Web의 최종 `yarn build`도 문서 검사·Prisma 생성·client/SSR 빌드를 포함해 통과했다. 전체 TypeScript 검사는 **33개 오류(31개 고유 오류)**가 남아 있으며, 모두 격리한 HEAD 기준선에서도 재현되는 기존 경로의 오류다. 이번 변경 파일의 신규 오류는 없다. 현재 생성된 Prisma Client를 사용한 HEAD 비교에는 39개 오류가 있었고, 현재 오류 집합은 그 부분집합이다. 엄격한 전체 typecheck를 배포 게이트로 사용하는 경우 선행 오류를 별도로 해결해야 한다.
+
+계약 시간 배분과 Worker↔Server 원장 연결을 독립적으로 읽기 검토했으며 차단 결함은 발견하지 못했다. 이는 실제 배포 환경의 별도 보안 검토·스모크 실행을 대체하지 않는다.
+
+정책 2 로컬 gas 측정:
+
+| 정산 상태           |   tUSDC |    BOUT |
+| ------------------- | ------: | ------: |
+| 첫 활성 지분 결제   | 499,937 | 484,535 |
+| 다음 활성 지분 결제 | 428,769 | 413,347 |
+| 첫 스테이크 전 결제 | 425,278 | 389,376 |
+
+8개 보상 자산 모두 시간 배분이 존재하는 조건에서 두 번째 stake는 574,737 gas, 하루 뒤 `requestExit`는 767,307 gas였다(테스트 helper 비용 포함). 실제 GIWA OP 수수료·최종성 측정값이 아니며, 운영 가스 예산은 실제 배포 스모크에서 확인한다.
+
+전체 테스트는 로컬 계약·메모리 DB·임시 Redis를 사용했다. 실체인 배포, 운영 환경변수 변경, 운영 DB migration은 수행하지 않았다. 코드와 문서를 검토한 뒤 5절 순서로 적용한다.

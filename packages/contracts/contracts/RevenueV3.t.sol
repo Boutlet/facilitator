@@ -140,6 +140,232 @@ contract RevenueV3Test is Test {
         assertEq(vault.totalRewardReserve(address(bout)), 14 * BOUT_UNIT);
     }
 
+    function test_PaymentBeforeFirstStakeReservesSevenPercentAndLeavesStakeChoiceOpen() public {
+        bytes32 post = keccak256("pre-stake-payment");
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "pre-stake-usdc");
+        _settle(boutRouter, bout, post, 100 * BOUT_UNIT, "pre-stake-bout");
+        assertEq(vault.REVENUE_POLICY(), 2);
+        assertEq(usdcRouter.REVENUE_POLICY(), 2);
+        assertEq(vault.RESERVE_RELEASE_DURATION(), 7 days);
+        assertEq(usdc.balanceOf(creator), 90 * USDC_UNIT);
+        assertEq(bout.balanceOf(creator), 90 * BOUT_UNIT);
+        assertEq(usdc.balanceOf(treasury), 3 * USDC_UNIT);
+        assertEq(bout.balanceOf(treasury), 3 * BOUT_UNIT);
+        assertEq(usdc.balanceOf(address(vault)), 7 * USDC_UNIT);
+        assertEq(bout.balanceOf(address(vault)), 7 * BOUT_UNIT);
+        assertEq(vault.creatorOf(post), creator);
+        assertEq(vault.stakeTokenOf(post), address(0));
+        assertFalse(vault.isRegistered(post));
+        (uint256 queued, uint256 remaining, uint256 secondsLeft, uint256 funded, uint256 allocated, uint256 claimed) = vault.previewRewardPool(post, address(usdc));
+        assertEq(queued, 7 * USDC_UNIT);
+        assertEq(remaining, 0);
+        assertEq(secondsLeft, 0);
+        assertEq(funded, 7 * USDC_UNIT);
+        assertEq(allocated, 0);
+        assertEq(claimed, 0);
+
+        vm.prank(address(usdcRouter));
+        vm.expectRevert(CurationVaultV3.CreatorMismatch.selector);
+        vault.notifyRevenue(post, makeAddr("wrong-creator"), 0);
+        vm.prank(owner);
+        vault.setStakeAsset(address(bout), true, 20 * BOUT_UNIT, 100 * BOUT_UNIT);
+        bytes32 failedNonce = keccak256("pre-stake-bounds-failed");
+        bytes memory failedSignature = _stakeSignature(post, curatorOne, bout, 10 * BOUT_UNIT, failedNonce);
+        vm.prank(curatorOne);
+        vm.expectRevert(CurationVaultV3.StakeOutOfRange.selector);
+        vault.stake(post, creator, address(bout), 10 * BOUT_UNIT, block.timestamp + 1 hours, failedNonce, failedSignature);
+        assertFalse(vault.usedStakeAuthorizationNonces(failedNonce));
+        _stake(post, curatorOne, bout, 20 * BOUT_UNIT, "pre-stake-first-bout");
+        assertTrue(vault.isRegistered(post));
+        assertEq(vault.stakeTokenOf(post), address(bout));
+        (uint256 minStake, uint256 maxStake) = vault.postStakeBounds(post);
+        assertEq(minStake, 20 * BOUT_UNIT);
+        assertEq(maxStake, 100 * BOUT_UNIT);
+        (queued, remaining, secondsLeft, funded, allocated, claimed) = vault.previewRewardPool(post, address(usdc));
+        assertEq(queued, 0);
+        assertEq(remaining, 7 * USDC_UNIT);
+        assertEq(secondsLeft, 7 days);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 0);
+        vm.warp(block.timestamp + 1 days);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 1 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorOne, address(bout)), 1 * BOUT_UNIT);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), 6 * USDC_UNIT);
+        vm.warp(block.timestamp + 6 days);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 6 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorOne, address(bout)), 7 * BOUT_UNIT);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        vm.prank(curatorOne); vault.claim(post, address(bout));
+        assertEq(vault.totalRewardReserve(address(usdc)), 0);
+        assertEq(vault.totalRewardReserve(address(bout)), 0);
+        (,,,funded, allocated, claimed) = vault.previewRewardPool(post, address(usdc));
+        assertEq(funded, 7 * USDC_UNIT);
+        assertEq(allocated, 7 * USDC_UNIT);
+        assertEq(claimed, 7 * USDC_UNIT);
+    }
+
+    function test_ZeroCuratorAtomicShareStillSettlesAndBindsCreator() public {
+        bytes32 post = keccak256("tiny-payment-before-stake");
+        _settle(usdcRouter, usdc, post, 1, "tiny-payment");
+        assertEq(usdc.balanceOf(treasury), 1);
+        assertEq(usdc.balanceOf(creator), 0);
+        assertEq(vault.creatorOf(post), creator);
+        assertFalse(vault.isRegistered(post));
+        assertEq(vault.totalRewardReserve(address(usdc)), 0);
+        assertEq(vault.getRewardTokens(post).length, 0);
+    }
+
+    function test_StreamPausesWithoutStakeAndQueuesLaterIdlePayments() public {
+        bytes32 post = keccak256("paused-and-queued-reserve");
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "initial-idle-payment");
+        _stake(post, curatorOne, usdc, 10 * USDC_UNIT, "initial-stake");
+        vm.warp(block.timestamp + 2 days);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 2 * USDC_UNIT);
+        vm.prank(curatorOne); vault.requestExit(post);
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "later-idle-payment");
+        vm.warp(block.timestamp + 10 days);
+        (uint256 queued, uint256 streamRemaining, uint256 secondsLeft, uint256 funded, uint256 allocated,) = vault.previewRewardPool(post, address(usdc));
+        assertEq(queued, 7 * USDC_UNIT);
+        assertEq(streamRemaining, 5 * USDC_UNIT);
+        assertEq(secondsLeft, 5 days);
+        assertEq(funded, 14 * USDC_UNIT);
+        assertEq(allocated, 2 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 2 * USDC_UNIT);
+        vm.prank(curatorOne); vault.finalizeExit(post);
+        _stake(post, curatorTwo, usdc, 10 * USDC_UNIT, "replacement-stake");
+        vm.warp(block.timestamp + 5 days);
+        assertApproxEqAbs(vault.pendingReward(post, curatorTwo, address(usdc)), 5 * USDC_UNIT, 1);
+        (queued, streamRemaining, secondsLeft,, allocated,) = vault.previewRewardPool(post, address(usdc));
+        assertEq(queued, 0);
+        assertEq(streamRemaining, 7 * USDC_UNIT);
+        assertEq(secondsLeft, 7 days);
+        assertEq(allocated, 7 * USDC_UNIT);
+        vm.warp(block.timestamp + 7 days);
+        assertEq(vault.pendingReward(post, curatorTwo, address(usdc)), 12 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 2 * USDC_UNIT);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        vm.prank(curatorTwo); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), 0);
+    }
+
+    function test_FrequentClaimsReleaseFullBudgetIndependentOfCheckpointFrequency() public {
+        bytes32 post = keccak256("frequent-release-checkpoints");
+        _settle(usdcRouter, usdc, post, 160, "eleven-atomic-units");
+        _stake(post, curatorOne, usdc, 1 * USDC_UNIT, "frequent-stake");
+        uint256 claimed;
+        for (uint256 i; i < 7; ++i) {
+            vm.warp(block.timestamp + 1 days);
+            uint256 pending = vault.pendingReward(post, curatorOne, address(usdc));
+            claimed += pending;
+            vm.prank(curatorOne); vault.claim(post, address(usdc));
+        }
+        assertEq(claimed, 11);
+        assertEq(vault.totalRewardReserve(address(usdc)), 0);
+        (,,,,uint256 allocated,uint256 totalClaimed) = vault.previewRewardPool(post, address(usdc));
+        assertEq(allocated, 11);
+        assertEq(totalClaimed, 11);
+    }
+
+    function test_OneCheckpointCompletesCurrentAndQueuedTranches() public {
+        bytes32 post = keccak256("two-tranches-one-checkpoint");
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "tranche-one");
+        _stake(post, curatorOne, usdc, 10 * USDC_UNIT, "tranche-one-stake");
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(curatorOne); vault.requestExit(post);
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "tranche-two-idle");
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(curatorOne); vault.finalizeExit(post);
+        _stake(post, curatorTwo, usdc, 10 * USDC_UNIT, "tranche-two-stake");
+        vm.warp(block.timestamp + 20 days);
+        (uint256 queued, uint256 streamRemaining, uint256 secondsLeft, uint256 funded, uint256 allocated,) = vault.previewRewardPool(post, address(usdc));
+        assertEq(queued, 0);
+        assertEq(streamRemaining, 0);
+        assertEq(secondsLeft, 0);
+        assertEq(funded, 14 * USDC_UNIT);
+        assertEq(allocated, 14 * USDC_UNIT);
+        uint256 oldReward = vault.pendingReward(post, curatorOne, address(usdc));
+        uint256 newReward = vault.pendingReward(post, curatorTwo, address(usdc));
+        assertApproxEqAbs(oldReward, 1 * USDC_UNIT, 1);
+        assertApproxEqAbs(newReward, 13 * USDC_UNIT, 1);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        vm.prank(curatorTwo); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), 14 * USDC_UNIT - oldReward - newReward);
+    }
+
+    function test_StreamCheckpointsOldWeightsBeforeJoinAndImmediatePayment() public {
+        bytes32 post = keccak256("stream-weight-change");
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "weight-change-idle");
+        _stake(post, curatorOne, usdc, 10 * USDC_UNIT, "weight-change-first");
+        vm.warp(block.timestamp + 1 days);
+        _stake(post, curatorTwo, usdc, 10 * USDC_UNIT, "weight-change-second");
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 1 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorTwo, address(usdc)), 0);
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "weight-change-active");
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 5 * USDC_UNIT);
+        assertEq(vault.pendingReward(post, curatorTwo, address(usdc)), 3 * USDC_UNIT);
+        vm.warp(block.timestamp + 6 days);
+        uint256 one = vault.pendingReward(post, curatorOne, address(usdc));
+        uint256 two = vault.pendingReward(post, curatorTwo, address(usdc));
+        assertApproxEqAbs(one, 8_428_571, 1);
+        assertApproxEqAbs(two, 5_571_428, 1);
+        assertLe(one + two, 14 * USDC_UNIT);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        vm.prank(curatorTwo); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), 14 * USDC_UNIT - one - two);
+    }
+
+    function test_DisabledPaymentAssetStreamAndEmergencyExitKeepHistoricalClaims() public {
+        bytes32 post = keccak256("disabled-stream-emergency");
+        _settle(usdcRouter, usdc, post, 100 * USDC_UNIT, "disabled-stream-payment");
+        _stake(post, curatorOne, bout, 10 * BOUT_UNIT, "disabled-stream-stake");
+        vm.warp(block.timestamp + 2 days);
+        vm.prank(owner); vault.pause();
+        vm.prank(curatorOne); vault.emergencyExit(post);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 2 * USDC_UNIT);
+        vm.startPrank(owner);
+        vault.setRouter(address(usdcRouter), false);
+        vault.setPaymentAsset(address(usdc), false);
+        vm.stopPrank();
+        vm.warp(block.timestamp + 10 days);
+        assertEq(vault.pendingReward(post, curatorOne, address(usdc)), 2 * USDC_UNIT);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), 5 * USDC_UNIT);
+        vm.prank(owner); vault.unpause();
+        _stake(post, curatorTwo, bout, 10 * BOUT_UNIT, "disabled-stream-restake");
+        vm.warp(block.timestamp + 5 days);
+        assertApproxEqAbs(vault.pendingReward(post, curatorTwo, address(usdc)), 5 * USDC_UNIT, 1);
+        vm.prank(curatorTwo); vault.claim(post, address(usdc));
+        assertLe(vault.totalRewardReserve(address(usdc)), 1);
+    }
+
+    function testFuzz_ReserveConservationAcrossExitRestake(uint64 seed) public {
+        bytes32 post = keccak256("fuzz-reserve-churn");
+        uint256 firstValue = bound(uint256(seed & 0xffff), 15, 10_000) * USDC_UNIT;
+        uint256 secondValue = bound(uint256(seed >> 16), 15, 10_000) * USDC_UNIT;
+        uint256 firstShare = firstValue * 700 / 10_000;
+        uint256 secondShare = secondValue * 700 / 10_000;
+        _settle(usdcRouter, usdc, post, firstValue, "fuzz-reserve-first");
+        _stake(post, curatorOne, usdc, 10 * USDC_UNIT, "fuzz-reserve-stake-one");
+        vm.warp(block.timestamp + (1 + (uint256(seed >> 32) % 6)) * 1 days);
+        vm.prank(curatorOne); vault.requestExit(post);
+        _settle(usdcRouter, usdc, post, secondValue, "fuzz-reserve-second");
+        vm.warp(block.timestamp + 1 days);
+        vm.prank(curatorOne); vault.finalizeExit(post);
+        _stake(post, curatorTwo, usdc, 10 * USDC_UNIT, "fuzz-reserve-stake-two");
+        vm.warp(block.timestamp + (1 + (uint256(seed >> 40) % 15)) * 1 days);
+        uint256 oldReward = vault.pendingReward(post, curatorOne, address(usdc));
+        uint256 newReward = vault.pendingReward(post, curatorTwo, address(usdc));
+        assertLe(oldReward + newReward, firstShare + secondShare);
+        vm.prank(curatorOne); vault.claim(post, address(usdc));
+        vm.prank(curatorTwo); vault.claim(post, address(usdc));
+        assertEq(vault.totalRewardReserve(address(usdc)), firstShare + secondShare - oldReward - newReward);
+        assertGe(usdc.balanceOf(address(vault)), vault.totalPrincipalLiability(address(usdc)) + vault.totalRewardReserve(address(usdc)));
+        (,,,uint256 funded, uint256 allocated, uint256 claimed) = vault.previewRewardPool(post, address(usdc));
+        assertEq(funded, firstShare + secondShare);
+        assertLe(claimed, allocated);
+        assertLe(allocated, funded);
+    }
+
     function test_FirstSuccessfulStakeLocksTokenAndFailedRaceDoesNotConsumeNonce() public {
         bytes32 post = keccak256("racing-first-stake");
         bytes32 boutNonce = keccak256("race-bout");
@@ -393,18 +619,22 @@ contract RevenueV3Test is Test {
         vm.prank(owner);
         vm.expectRevert(CurationVaultV3.PaymentAssetLimit.selector);
         vault.setPaymentAsset(address(ninth), true);
+        vm.prank(curatorOne); vault.requestExit(POST_USDC);
+        for (uint256 i; i < 8; ++i) {
+            uint256 value = i == 1 ? 100 * BOUT_UNIT : 100 * USDC_UNIT;
+            _settleWithIds(paymentRouters[i], assets[i], POST_USDC, value, keccak256(abi.encode(i, "idle-purchase")), keccak256(abi.encode(i, "idle-checkout")));
+        }
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(curatorOne); vault.finalizeExit(POST_USDC);
         uint256 gasBefore = gasleft();
         _stake(POST_USDC, curatorTwo, usdc, 100 * USDC_UNIT, "eight-assets-second");
         uint256 stakeGas = gasBefore - gasleft();
-        for (uint256 i; i < 8; ++i) {
-            uint256 value = i == 1 ? 100 * BOUT_UNIT : 100 * USDC_UNIT;
-            _settleWithIds(paymentRouters[i], assets[i], POST_USDC, value, keccak256(abi.encode(i, "post-join-purchase")), keccak256(abi.encode(i, "post-join-checkout")));
-        }
+        vm.warp(block.timestamp + 1 days);
         gasBefore = gasleft();
         vm.prank(curatorTwo); vault.requestExit(POST_USDC);
         uint256 exitGas = gasBefore - gasleft();
-        emit log_named_uint("V3 stake with eight reward assets gas", stakeGas);
-        emit log_named_uint("V3 requestExit with eight reward assets gas", exitGas);
+        emit log_named_uint("V3 stake with eight queued reward streams gas", stakeGas);
+        emit log_named_uint("V3 requestExit checkpointing eight reward streams gas", exitGas);
         assertLt(stakeGas, 1_500_000);
         assertLt(exitGas, 1_500_000);
     }

@@ -111,6 +111,10 @@ async function fixture() {
       payer: account.address,
       creator: address(5),
       value: BigInt(authorization.value),
+      creatorAmount: 90n * 10n ** 18n,
+      curatorAmount: 7n * 10n ** 18n,
+      treasuryAmount: 3n * 10n ** 18n,
+      curationActive: false,
     },
   };
   const reads: Record<string, any> = {
@@ -118,6 +122,8 @@ async function fixture() {
     vault,
     VERSION: 3n,
     routerVersion: 2n,
+    REVENUE_POLICY: 2n,
+    RESERVE_RELEASE_DURATION: 604800n,
     facilitators: true,
     routers: true,
     paymentAssetConfigs: true,
@@ -169,9 +175,50 @@ test('100 BOUT payment verifies and settles with full token binding', async () =
   assert.equal((await settlePaymentV3(f.payload, f.req, asset, f.ctx)).success, true);
   assert.equal(f.sends(), 1);
 });
+test('inactive curation keeps 90/7/3 and treasury receives atomic rounding remainder', async () => {
+  const f = await fixture();
+  assert.equal(f.log.args.curationActive, false);
+  assert.equal(matchesSettlementV3(f.log, f.payload, f.req, asset), true);
+  const req = { ...f.req, maxAmountRequired: '101' };
+  const log = {
+    ...f.log,
+    args: {
+      ...f.log.args,
+      value: 101n,
+      creatorAmount: 90n,
+      curatorAmount: 7n,
+      treasuryAmount: 4n,
+    },
+  };
+  assert.equal(matchesSettlementV3(log, f.payload, req, asset), true);
+  assert.equal(
+    matchesSettlementV3(
+      { ...log, args: { ...log.args, treasuryAmount: 3n } },
+      f.payload,
+      req,
+      asset,
+    ),
+    false,
+  );
+});
+test('unreleased V3 deployments without policy getters cannot submit a payment', async () => {
+  const f = await fixture();
+  const read = f.ctx.client.readContract;
+  f.ctx.client.readContract = async (call) => {
+    if (call.functionName === 'REVENUE_POLICY') throw Error('unknown function');
+    return read(call);
+  };
+  assert.equal(
+    (await settlePaymentV3(f.payload, f.req, asset, f.ctx)).errorReason,
+    'deployment_mismatch',
+  );
+  assert.equal(f.sends(), 0);
+});
 test('onchain delisting, mismatched domain, chain, router and short funds fail closed', async () => {
   for (const [field, value, reason] of [
     ['routerVersion', 1n, 'deployment_mismatch'],
+    ['REVENUE_POLICY', 1n, 'deployment_mismatch'],
+    ['RESERVE_RELEASE_DURATION', 86400n, 'deployment_mismatch'],
     ['facilitators', false, 'deployment_mismatch'],
     ['paymentAssetConfigs', false, 'asset_disabled'],
     ['DOMAIN_SEPARATOR', id('wrong'), 'domain_mismatch'],
@@ -194,6 +241,8 @@ test('checkout is required and recovery rejects a different asset, amount or att
     { checkoutId: id('other') },
     { purchaseId: id('other') },
     { creator: address(9) },
+    { creatorAmount: 97n * 10n ** 18n, curatorAmount: 0n },
+    { treasuryAmount: 0n },
   ])
     assert.equal(
       matchesSettlementV3(

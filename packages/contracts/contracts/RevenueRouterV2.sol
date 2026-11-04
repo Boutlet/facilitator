@@ -17,7 +17,7 @@ interface ICurationVaultV3 {
     function creatorOf(bytes32 postId) external view returns (address);
     function hasActiveStake(bytes32 postId) external view returns (bool);
     function consumeCheckoutId(bytes32 checkoutId) external;
-    function notifyRevenue(bytes32 postId, uint256 amount) external;
+    function notifyRevenue(bytes32 postId, address creator, uint256 amount) external;
 }
 
 /// @notice One payment-asset x402 rail. Multiple rails share a V3 vault checkout registry.
@@ -26,10 +26,10 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
     using SafeERC20 for IERC20;
 
     uint256 public constant VERSION = 2;
+    uint256 public constant REVENUE_POLICY = 2;
     uint256 public constant BPS = 10_000;
-    uint256 public constant CREATOR_BPS_WITH_CURATION = 9_000;
+    uint256 public constant CREATOR_BPS = 9_000;
     uint256 public constant CURATOR_BPS = 700;
-    uint256 public constant CREATOR_BPS_WITHOUT_CURATION = 9_700;
     bytes32 public constant SETTLEMENT_NONCE_TYPEHASH = keccak256(
         "BoutletSettlementV2(uint256 chainId,address router,address token,bytes32 postId,bytes32 paywallKey,bytes32 purchaseId,bytes32 checkoutId,address creator,address payer,uint256 value,uint256 validAfter,uint256 validBefore)"
     );
@@ -151,6 +151,9 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
 
     function _authorizeUpgrade(address newImplementation) internal view override onlyOwner {
         if (newImplementation.code.length == 0) revert InvalidUpgradeConfiguration();
+        try RevenueRouterV2(newImplementation).REVENUE_POLICY() returns (uint256 policy) {
+            if (policy != REVENUE_POLICY) revert InvalidUpgradeConfiguration();
+        } catch { revert InvalidUpgradeConfiguration(); }
         try RevenueRouterV2(newImplementation).token() returns (IERC20 newToken) {
             if (address(newToken) != address(token)) revert InvalidUpgradeConfiguration();
         } catch { revert InvalidUpgradeConfiguration(); }
@@ -203,16 +206,16 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
         IERC3009V2(address(token)).receiveWithAuthorization(auth.from, address(this), auth.value, auth.validAfter, auth.validBefore, auth.nonce, auth.v, auth.r, auth.s);
         if (token.balanceOf(address(this)) - beforeBalance != auth.value || payerBefore - token.balanceOf(auth.from) != auth.value) revert InexactTransfer();
 
-        input.curatorAmount = input.curationActive ? Math.mulDiv(auth.value, CURATOR_BPS, BPS) : 0;
-        input.creatorAmount = Math.mulDiv(auth.value, input.curationActive ? CREATOR_BPS_WITH_CURATION : CREATOR_BPS_WITHOUT_CURATION, BPS);
+        input.curatorAmount = Math.mulDiv(auth.value, CURATOR_BPS, BPS);
+        input.creatorAmount = Math.mulDiv(auth.value, CREATOR_BPS, BPS);
         input.treasuryAmount = auth.value - input.creatorAmount - input.curatorAmount;
 
         if (input.creatorAmount != 0) _sendExact(input.creator, input.creatorAmount);
         if (input.curatorAmount != 0) {
             token.forceApprove(address(vault), input.curatorAmount);
-            vault.notifyRevenue(input.postId, input.curatorAmount);
-            token.forceApprove(address(vault), 0);
         }
+        vault.notifyRevenue(input.postId, input.creator, input.curatorAmount);
+        if (input.curatorAmount != 0) token.forceApprove(address(vault), 0);
         if (input.treasuryAmount != 0) _sendExact($.treasury, input.treasuryAmount);
         _emitSettled(input, auth);
     }

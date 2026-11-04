@@ -136,9 +136,11 @@ const vault = await viem.deployContract('CurationVaultV3', [
 console.info(`CurationVaultV3: ${vault.address}`);
 if (
   (await vault.read.VERSION()) !== 3n ||
+  (await vault.read.REVENUE_POLICY()) !== 2n ||
+  (await vault.read.RESERVE_RELEASE_DURATION()) !== 604800n ||
   (await vault.read.curationSigner()).toLowerCase() !== signer.toLowerCase()
 )
-  throw new Error('vault version/signer mismatch');
+  throw new Error('vault version/policy/signer mismatch');
 
 for (const asset of stakes) {
   const range = bounds.get(asset.address.toLowerCase());
@@ -178,6 +180,7 @@ for (const asset of payments) {
   const router = await viem.getContractAt('RevenueRouterV2', proxy.address);
   if (
     (await router.read.VERSION()) !== 2n ||
+    (await router.read.REVENUE_POLICY()) !== 2n ||
     (await router.read.token()).toLowerCase() !== asset.address.toLowerCase() ||
     (await router.read.vault()).toLowerCase() !== vault.address.toLowerCase() ||
     (await router.read.treasury()).toLowerCase() !== treasury.toLowerCase()

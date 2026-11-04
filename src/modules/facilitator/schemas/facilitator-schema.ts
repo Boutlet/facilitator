@@ -107,6 +107,8 @@ export const getSupportedSchema = {
               decimals: { type: 'integer' },
               routerAddress: { type: 'string' },
               routerVersion: { type: 'integer' },
+              revenuePolicy: { type: 'integer' },
+              reserveReleaseDurationSeconds: { type: 'integer' },
               eip712Name: { type: 'string' },
               eip712Version: { type: 'string' },
               minPaymentAtomic: { type: 'string' },
@@ -164,8 +166,9 @@ export const settleSchema = {
   summary: 'x402 결제 정산',
   description:
     '검증 통과한 결제를 RevenueRouter.settle()로 제출해 수취와 분배를 ' +
-    '한 트랜잭션에서 원자적으로 처리합니다. 활성 curation이 있으면 90/7/3, ' +
-    '없으면 creator/treasury에 97/3으로 분배합니다. ' +
+    '한 트랜잭션에서 원자적으로 처리합니다. V3 정책 2는 항상 creator/vault/treasury에 90/7/3을 분배하며, ' +
+    '활성 curation이 없으면 7%를 적립하고 활성 스테이크 시간 기준 7일 동안 배분합니다. ' +
+    '기존 V2 게시물은 활성 curation이 없을 때 97/3 정책을 유지합니다. ' +
     '가스는 facilitator EOA가 부담합니다. ' +
     'paymentRequirements.extra 의 postId, paywallKey, purchaseId, creator가 필수이며, ' +
     '서명 nonce 는 Router가 계산하는 전체 정산 바인딩과 일치해야 합니다. ' +

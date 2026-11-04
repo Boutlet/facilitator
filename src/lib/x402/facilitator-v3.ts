@@ -18,6 +18,7 @@ import type {
 
 export const routerV2Abi = parseAbi([
   'function VERSION() view returns (uint256)',
+  'function REVENUE_POLICY() view returns (uint256)',
   'function token() view returns (address)',
   'function vault() view returns (address)',
   'function facilitators(address) view returns (bool)',
@@ -28,6 +29,8 @@ export const routerV2Abi = parseAbi([
 ]);
 export const vaultV3Abi = parseAbi([
   'function VERSION() view returns (uint256)',
+  'function REVENUE_POLICY() view returns (uint256)',
+  'function RESERVE_RELEASE_DURATION() view returns (uint256)',
   'function paymentAssetConfigs(address) view returns (bool enabled)',
   'function routers(address) view returns (bool)',
   'function routerForToken(address) view returns (address)',
@@ -189,6 +192,9 @@ export async function verifyPaymentV3(
     nonce,
     routerVersion,
     facilitatorAllowed,
+    routerPolicy,
+    vaultPolicy,
+    reserveDuration,
   ] = await Promise.all([
     ctx.client.getChainId(),
     ctx.client.getBlock({ blockTag: 'latest' }),
@@ -213,6 +219,9 @@ export async function verifyPaymentV3(
     ]),
     read(asset.routerAddress, routerV2Abi, 'VERSION'),
     read(asset.routerAddress, routerV2Abi, 'facilitators', [ctx.account.address]),
+    read(asset.routerAddress, routerV2Abi, 'REVENUE_POLICY').catch(() => 0n),
+    read(ctx.vault, vaultV3Abi, 'REVENUE_POLICY').catch(() => 0n),
+    read(ctx.vault, vaultV3Abi, 'RESERVE_RELEASE_DURATION').catch(() => 0n),
   ]);
   if (
     chainId !== 91342 ||
@@ -220,6 +229,9 @@ export async function verifyPaymentV3(
     vault.toLowerCase() !== ctx.vault.toLowerCase() ||
     BigInt(version) !== 3n ||
     BigInt(routerVersion) !== 2n ||
+    BigInt(routerPolicy ?? 0) !== 2n ||
+    BigInt(vaultPolicy ?? 0) !== 2n ||
+    BigInt(reserveDuration ?? 0) !== 604800n ||
     !facilitatorAllowed ||
     !allowed ||
     registered.toLowerCase() !== asset.routerAddress
@@ -283,6 +295,9 @@ export function matchesSettlementV3(
     if (decoded.eventName !== 'Settled') return false;
     const a = decoded.args;
     const b = binding(req);
+    const value = BigInt(req.maxAmountRequired);
+    const creatorAmount = (value * 9000n) / 10000n;
+    const curatorAmount = (value * 700n) / 10000n;
     return (
       a.postId === b[0] &&
       a.paywallKey === b[1] &&
@@ -291,7 +306,10 @@ export function matchesSettlementV3(
       a.payer.toLowerCase() === payload.payload.authorization.from.toLowerCase() &&
       a.creator.toLowerCase() === b[4].toLowerCase() &&
       a.token.toLowerCase() === asset.address &&
-      BigInt(a.value) === BigInt(req.maxAmountRequired)
+      BigInt(a.value) === value &&
+      BigInt(a.creatorAmount) === creatorAmount &&
+      BigInt(a.curatorAmount) === curatorAmount &&
+      BigInt(a.treasuryAmount) === value - creatorAmount - curatorAmount
     );
   } catch {
     return false;

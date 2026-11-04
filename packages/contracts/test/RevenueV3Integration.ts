@@ -238,7 +238,7 @@ describe('Revenue V3 x402 integration on local GIWA chain ID', () => {
   });
 
   it('settles real Circle tUSDC and BOUT proxies across both stake assets', async () => {
-    const { viem } = await network.create('hardhatGiwaTest');
+    const { viem, networkHelpers } = await network.create('hardhatGiwaTest');
     const client = await viem.getPublicClient();
     const [
       owner,
@@ -426,7 +426,7 @@ describe('Revenue V3 x402 integration on local GIWA chain ID', () => {
       },
     ];
     let serial = 0;
-    for (const post of posts)
+    for (const post of [...posts, { id: 'real-idle-post' }])
       for (const row of paymentRows) {
         serial += 1;
         const paywallKey = `paywall-${serial}`;
@@ -536,7 +536,95 @@ describe('Revenue V3 x402 integration on local GIWA chain ID', () => {
           true,
           `${row.symbol}/${post.id}: ${result.errorReason}`,
         );
+        const receipt = await client.getTransactionReceipt({
+          hash: result.transaction as Hex,
+        });
+        console.info(
+          `V3 ${row.symbol} ${post.id === 'real-idle-post' ? 'idle' : 'active'} settlement gas: ${receipt.gasUsed}`,
+        );
       }
+    const idlePostId = id('real-idle-post');
+    assert.equal(
+      (await vault.read.creatorOf([idlePostId])).toLowerCase(),
+      creator.account.address.toLowerCase(),
+    );
+    assert.equal(
+      await vault.read.stakeTokenOf([idlePostId]),
+      '0x0000000000000000000000000000000000000000',
+    );
+    assert.equal(await vault.read.isRegistered([idlePostId]), false);
+    assert.equal(await vault.read.totalRewardReserve([usdc.address]), 2_100_000n);
+    assert.equal(
+      await vault.read.totalRewardReserve([bout.address]),
+      2_100_000_000_000_000_000n,
+    );
+    const idleUsdcPool = await vault.read.previewRewardPool([idlePostId, usdc.address]);
+    assert.equal(idleUsdcPool[0], 700_000n);
+    assert.equal(idleUsdcPool[1], 0n);
+    assert.equal(idleUsdcPool[4], 0n);
+    const idleStakeAmount = 10n * 10n ** 18n;
+    await bout.write.approve([vault.address, idleStakeAmount], {
+      account: boutCurator.account,
+    });
+    const idleStakeDeadline = (await client.getBlock()).timestamp + 3600n;
+    const idleStakeNonce = id('real-idle-first-stake');
+    const idleStakeSignature = await signer.signTypedData({
+      account: signer.account,
+      domain: {
+        name: 'Boutlet CurationVault',
+        version: '3',
+        chainId: 91342,
+        verifyingContract: vault.address,
+      },
+      types: stakeTypes,
+      primaryType: 'Stake',
+      message: {
+        postId: idlePostId,
+        creator: creator.account.address,
+        curator: boutCurator.account.address,
+        stakeToken: bout.address,
+        amount: idleStakeAmount,
+        deadline: idleStakeDeadline,
+        nonce: idleStakeNonce,
+      },
+    });
+    await vault.write.stake(
+      [
+        idlePostId,
+        creator.account.address,
+        bout.address,
+        idleStakeAmount,
+        idleStakeDeadline,
+        idleStakeNonce,
+        idleStakeSignature,
+      ],
+      { account: boutCurator.account },
+    );
+    assert.equal(
+      await vault.read.pendingReward([
+        idlePostId,
+        boutCurator.account.address,
+        usdc.address,
+      ]),
+      0n,
+    );
+    await networkHelpers.time.increase(604800);
+    assert.equal(
+      await vault.read.pendingReward([
+        idlePostId,
+        boutCurator.account.address,
+        usdc.address,
+      ]),
+      700_000n,
+    );
+    assert.equal(
+      await vault.read.pendingReward([
+        idlePostId,
+        boutCurator.account.address,
+        bout.address,
+      ]),
+      700_000_000_000_000_000n,
+    );
     assert.equal(
       await vault.read.pendingReward([
         id(posts[0].id),

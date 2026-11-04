@@ -15,6 +15,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 interface IRevenueRouterV2Configuration {
     function VERSION() external view returns (uint256);
+    function REVENUE_POLICY() external view returns (uint256);
     function token() external view returns (address);
     function vault() external view returns (address);
 }
@@ -27,6 +28,8 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     using SafeCast for uint256;
 
     uint256 public constant VERSION = 3;
+    uint256 public constant REVENUE_POLICY = 2;
+    uint256 public constant RESERVE_RELEASE_DURATION = 7 days;
     uint256 public constant BPS = 10_000;
     uint256 public constant ACC_REWARD_PRECISION = 1e27;
     uint256 public constant MAX_PAYMENT_ASSETS = 8;
@@ -68,6 +71,14 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     struct RewardPool {
         uint256 accRewardPerWeight;
         uint256 rewardRemainder;
+        uint256 queuedReserve;
+        uint256 currentBudget;
+        uint256 currentReleased;
+        uint64 remainingActiveSeconds;
+        uint64 lastAccruedAt;
+        uint256 totalFunded;
+        uint256 totalAllocated;
+        uint256 totalClaimed;
     }
 
     struct RewardPosition {
@@ -111,9 +122,10 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     event CurationSignerUpdated(address indexed previousSigner, address indexed newSigner);
     event CheckoutConsumed(bytes32 indexed checkoutId, address indexed router);
     event PostRegistered(bytes32 indexed postId, address indexed creator, address indexed firstCurator, address stakeToken, uint64 registeredAt);
+    event RevenuePoolInitialized(bytes32 indexed postId, address indexed creator);
     event Staked(bytes32 indexed postId, address indexed curator, address indexed stakeToken, uint256 amount, uint256 weight, uint64 sequence);
     event RevenueNotified(bytes32 indexed postId, address indexed rewardToken, uint256 amount, uint256 totalWeight);
-    event RevenuePassedThrough(bytes32 indexed postId, address indexed rewardToken, uint256 amount);
+    event RevenueAllocated(bytes32 indexed postId, address indexed rewardToken, uint256 amount, bool fromReserve);
     event Claimed(bytes32 indexed postId, address indexed curator, address indexed rewardToken, uint256 reward);
     event ExitRequested(bytes32 indexed postId, address indexed curator, uint64 withdrawalAvailableAt);
     event Exited(bytes32 indexed postId, address indexed curator, address indexed stakeToken, uint256 principal);
@@ -187,7 +199,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         if (router == address(0)) revert ZeroAddress();
         if (router.code.length == 0) revert InvalidContract();
         address token = IRevenueRouterV2Configuration(router).token();
-        if (IRevenueRouterV2Configuration(router).VERSION() != 2 || IRevenueRouterV2Configuration(router).vault() != address(this) || token == address(0)) revert InvalidRouterConfiguration();
+        if (IRevenueRouterV2Configuration(router).VERSION() != 2 || IRevenueRouterV2Configuration(router).REVENUE_POLICY() != REVENUE_POLICY || IRevenueRouterV2Configuration(router).vault() != address(this) || token == address(0)) revert InvalidRouterConfiguration();
         if (allowed) {
             if (!paymentAssetConfigs[token].enabled) revert UnsupportedPaymentAsset();
             address current = routerForToken[token];
@@ -224,7 +236,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     function creatorOf(bytes32 postId) external view returns (address) { return pools[postId].creator; }
     function stakeTokenOf(bytes32 postId) external view returns (address) { return pools[postId].stakeToken; }
     function hasActiveStake(bytes32 postId) external view returns (bool) { return pools[postId].totalWeight != 0; }
-    function isRegistered(bytes32 postId) external view returns (bool) { return pools[postId].creator != address(0); }
+    function isRegistered(bytes32 postId) external view returns (bool) { return pools[postId].stakeToken != address(0); }
     function getRewardTokens(bytes32 postId) external view returns (address[] memory) { return _postRewardTokens[postId]; }
     function paymentAssetCount() external view returns (uint256) { return paymentAssets.length; }
 
@@ -243,11 +255,36 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         uint256 reward = rp.pendingRewards;
         Position storage position = positions[postId][curator];
         if (position.state == PositionState.ACTIVE) {
-            uint256 deltaIndex = rewardPools[postId][rewardToken].accRewardPerWeight - rp.indexPaid;
+            uint256 index = rewardPools[postId][rewardToken].accRewardPerWeight;
+            uint256 weight = pools[postId].totalWeight;
+            if (weight != 0) {
+                (RewardPool memory preview, uint256 released) = _previewAccrual(rewardPools[postId][rewardToken], weight);
+                if (released != 0) index += _mulDivWithCarry(released, ACC_REWARD_PRECISION, weight, preview.rewardRemainder);
+            }
+            uint256 deltaIndex = index - rp.indexPaid;
             reward += Math.mulDiv(position.weight, deltaIndex, ACC_REWARD_PRECISION);
             reward += (mulmod(position.weight, deltaIndex, ACC_REWARD_PRECISION) + rp.fractionalCarry) / ACC_REWARD_PRECISION;
         }
         return reward;
+    }
+
+    function previewRewardPool(bytes32 postId, address rewardToken) external view returns (
+        uint256 queuedReserve,
+        uint256 streamRemaining,
+        uint256 remainingActiveSeconds,
+        uint256 totalFunded,
+        uint256 totalAllocated,
+        uint256 totalClaimed
+    ) {
+        (RewardPool memory preview, uint256 released) = _previewAccrual(rewardPools[postId][rewardToken], pools[postId].totalWeight);
+        return (
+            preview.queuedReserve,
+            preview.currentBudget - preview.currentReleased,
+            preview.remainingActiveSeconds,
+            preview.totalFunded,
+            preview.totalAllocated + released,
+            preview.totalClaimed
+        );
     }
 
     function stake(bytes32 postId, address creator, address stakeToken, uint256 amount, uint256 deadline, bytes32 nonce, bytes calldata signature) external whenNotPaused nonReentrant {
@@ -276,16 +313,20 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         if (pool.stakeToken != address(0) && pool.stakeToken != stakeToken) revert StakeAssetMismatch();
         StakeAssetConfig storage config = stakeAssetConfigs[stakeToken];
         PostStakeBounds storage bounds = postStakeBounds[postId];
-        uint256 minimum = pool.creator == address(0) ? config.minStake : bounds.minStake;
-        uint256 maximum = pool.creator == address(0) ? config.maxStakePerPosition : bounds.maxStakePerPosition;
+        uint256 minimum = pool.stakeToken == address(0) ? config.minStake : bounds.minStake;
+        uint256 maximum = pool.stakeToken == address(0) ? config.maxStakePerPosition : bounds.maxStakePerPosition;
         if (amount < minimum || amount > maximum) revert StakeOutOfRange();
         if (positions[postId][msg.sender].state != PositionState.NONE) revert PositionAlreadyExists();
     }
 
     function _executeStake(bytes32 postId, address creator, address stakeToken, uint256 amount, bytes32 nonce) private {
         Pool storage pool = pools[postId];
-        if (pool.creator == address(0)) {
-            pool.creator = creator;
+        _accrueAll(postId);
+        if (pool.stakeToken == address(0)) {
+            if (pool.creator == address(0)) {
+                pool.creator = creator;
+                emit RevenuePoolInitialized(postId, creator);
+            }
             pool.stakeToken = stakeToken;
             pool.registeredAt = block.timestamp.toUint64();
             StakeAssetConfig storage config = stakeAssetConfigs[stakeToken];
@@ -299,6 +340,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         pool.totalPrincipal += amount;
         pool.totalWeight += weight;
         pool.activeStakerCount += 1;
+        _startQueuedForPost(postId);
         totalPrincipalLiability[stakeToken] += amount;
         Position storage position = positions[postId][msg.sender];
         position.amount = amount;
@@ -323,29 +365,108 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         emit CheckoutConsumed(checkoutId, msg.sender);
     }
 
-    /// @notice Pulls a payment asset from its canonical router and accrues it to active stake.
-    function notifyRevenue(bytes32 postId, uint256 amount) external nonReentrant {
+    /// @notice Binds the post creator and deposits its fixed 7% curator share.
+    function notifyRevenue(bytes32 postId, address creator, uint256 amount) external nonReentrant {
         address rewardToken = _requireRouter();
-        if (amount == 0) revert ZeroAmount();
+        if (postId == bytes32(0)) revert InvalidPostId();
+        if (creator == address(0)) revert ZeroAddress();
         Pool storage pool = pools[postId];
-        if (pool.creator == address(0)) revert UnknownPost();
-        _pullExact(IERC20(rewardToken), msg.sender, amount);
-        uint256 totalWeight = pool.totalWeight;
-        if (totalWeight == 0) {
-            _sendExact(IERC20(rewardToken), pool.creator, amount);
-            emit RevenuePassedThrough(postId, rewardToken, amount);
-            return;
+        if (pool.creator == address(0)) {
+            pool.creator = creator;
+            emit RevenuePoolInitialized(postId, creator);
+        } else if (pool.creator != creator) {
+            revert CreatorMismatch();
         }
+        if (amount == 0) return;
+        _pullExact(IERC20(rewardToken), msg.sender, amount);
         if (!_postRewardTokenSeen[postId][rewardToken]) {
             _postRewardTokenSeen[postId][rewardToken] = true;
             _postRewardTokens[postId].push(rewardToken);
         }
+        _accrue(postId, rewardToken);
         RewardPool storage rp = rewardPools[postId][rewardToken];
-        uint256 increment = _mulDivWithCarry(amount, ACC_REWARD_PRECISION, totalWeight, rp.rewardRemainder);
-        rp.rewardRemainder = _combinedRemainder(amount, ACC_REWARD_PRECISION, totalWeight, rp.rewardRemainder);
-        rp.accRewardPerWeight += increment;
+        rp.totalFunded += amount;
         totalRewardReserve[rewardToken] += amount;
-        emit RevenueNotified(postId, rewardToken, amount, totalWeight);
+        if (pool.totalWeight == 0) {
+            rp.queuedReserve += amount;
+        } else {
+            _indexRevenue(postId, rewardToken, amount, pool.totalWeight, false);
+        }
+        emit RevenueNotified(postId, rewardToken, amount, pool.totalWeight);
+    }
+
+    function _accrueAll(bytes32 postId) private {
+        address[] storage tokens = _postRewardTokens[postId];
+        for (uint256 i; i < tokens.length; ++i) _accrue(postId, tokens[i]);
+    }
+
+    function _startQueuedForPost(bytes32 postId) private {
+        address[] storage tokens = _postRewardTokens[postId];
+        for (uint256 i; i < tokens.length; ++i) {
+            RewardPool storage rp = rewardPools[postId][tokens[i]];
+            if (rp.currentBudget == 0 && rp.queuedReserve != 0) {
+                rp.currentBudget = rp.queuedReserve;
+                rp.queuedReserve = 0;
+                rp.currentReleased = 0;
+                rp.remainingActiveSeconds = uint64(RESERVE_RELEASE_DURATION);
+                rp.lastAccruedAt = block.timestamp.toUint64();
+            }
+        }
+    }
+
+    function _accrue(bytes32 postId, address rewardToken) private {
+        RewardPool storage rp = rewardPools[postId][rewardToken];
+        uint256 weight = pools[postId].totalWeight;
+        (RewardPool memory preview, uint256 released) = _previewAccrual(rp, weight);
+        rp.queuedReserve = preview.queuedReserve;
+        rp.currentBudget = preview.currentBudget;
+        rp.currentReleased = preview.currentReleased;
+        rp.remainingActiveSeconds = preview.remainingActiveSeconds;
+        rp.lastAccruedAt = preview.lastAccruedAt;
+        if (released != 0) _indexRevenue(postId, rewardToken, released, weight, true);
+    }
+
+    function _previewAccrual(RewardPool memory rp, uint256 weight) private view returns (RewardPool memory, uint256 released) {
+        uint64 nowTime = block.timestamp.toUint64();
+        if (weight == 0) {
+            rp.lastAccruedAt = nowTime;
+            return (rp, 0);
+        }
+        if (rp.currentBudget == 0 && rp.queuedReserve != 0) {
+            rp.currentBudget = rp.queuedReserve;
+            rp.queuedReserve = 0;
+            rp.currentReleased = 0;
+            rp.remainingActiveSeconds = uint64(RESERVE_RELEASE_DURATION);
+        }
+        uint256 elapsed = rp.lastAccruedAt == 0 ? 0 : block.timestamp - rp.lastAccruedAt;
+        rp.lastAccruedAt = nowTime;
+        // Only the current tranche and the single queued tranche can be released.
+        for (uint256 i; i < 2 && rp.currentBudget != 0; ++i) {
+            uint256 step = Math.min(elapsed, rp.remainingActiveSeconds);
+            uint256 activeElapsed = RESERVE_RELEASE_DURATION - rp.remainingActiveSeconds + step;
+            uint256 target = Math.mulDiv(rp.currentBudget, activeElapsed, RESERVE_RELEASE_DURATION);
+            released += target - rp.currentReleased;
+            rp.currentReleased = target;
+            rp.remainingActiveSeconds -= uint64(step);
+            elapsed -= step;
+            if (rp.remainingActiveSeconds != 0) break;
+            rp.currentBudget = 0;
+            rp.currentReleased = 0;
+            if (rp.queuedReserve == 0) break;
+            rp.currentBudget = rp.queuedReserve;
+            rp.queuedReserve = 0;
+            rp.remainingActiveSeconds = uint64(RESERVE_RELEASE_DURATION);
+        }
+        return (rp, released);
+    }
+
+    function _indexRevenue(bytes32 postId, address rewardToken, uint256 amount, uint256 weight, bool fromReserve) private {
+        RewardPool storage rp = rewardPools[postId][rewardToken];
+        uint256 increment = _mulDivWithCarry(amount, ACC_REWARD_PRECISION, weight, rp.rewardRemainder);
+        rp.rewardRemainder = _combinedRemainder(amount, ACC_REWARD_PRECISION, weight, rp.rewardRemainder);
+        rp.accRewardPerWeight += increment;
+        rp.totalAllocated += amount;
+        emit RevenueAllocated(postId, rewardToken, amount, fromReserve);
     }
 
     function _requireRouter() private view returns (address token) {
@@ -359,6 +480,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
     function _claim(bytes32 postId, address curator, address rewardToken) private {
         if (curator == address(0) || rewardToken == address(0)) revert ZeroAddress();
         if (!everPaymentAsset[rewardToken]) revert UnsupportedPaymentAsset();
+        _accrue(postId, rewardToken);
         Position storage position = positions[postId][curator];
         RewardPosition storage rp = rewardPositions[postId][rewardToken][curator];
         if (position.state == PositionState.ACTIVE) _checkpoint(postId, rewardToken, curator, position);
@@ -366,6 +488,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         if (position.state == PositionState.NONE && reward == 0) revert InvalidPositionState();
         rp.pendingRewards = 0;
         if (reward != 0) {
+            rewardPools[postId][rewardToken].totalClaimed += reward;
             totalRewardReserve[rewardToken] -= reward;
             _sendExact(IERC20(rewardToken), curator, reward);
         }
@@ -376,6 +499,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         Pool storage pool = pools[postId];
         Position storage position = positions[postId][msg.sender];
         if (position.state != PositionState.ACTIVE) revert InvalidPositionState();
+        _accrueAll(postId);
         _checkpointAll(postId, msg.sender, position);
         pool.totalWeight -= position.weight;
         pool.activeStakerCount -= 1;
@@ -396,6 +520,7 @@ contract CurationVaultV3 is Ownable2Step, Pausable, ReentrancyGuard, EIP712 {
         Pool storage pool = pools[postId];
         Position storage position = positions[postId][msg.sender];
         if (position.state == PositionState.ACTIVE) {
+            _accrueAll(postId);
             _checkpointAll(postId, msg.sender, position);
             pool.totalWeight -= position.weight;
             pool.activeStakerCount -= 1;

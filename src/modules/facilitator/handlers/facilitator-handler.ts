@@ -47,6 +47,8 @@ export const handleGetSupported: Handler<typeof getSupportedSchema> = async (
         decimals: asset.decimals,
         routerAddress: asset.routerAddress,
         routerVersion: asset.routerVersion,
+        revenuePolicy: 2,
+        reserveReleaseDurationSeconds: 604800,
         eip712Name: asset.eip712Name,
         eip712Version: asset.eip712Version,
         minPaymentAtomic: asset.minPaymentAtomic.toString(),

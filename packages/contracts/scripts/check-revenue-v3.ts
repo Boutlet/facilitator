@@ -47,7 +47,13 @@ const stakes = stakeAssets();
 const bounds = stakeBounds(stakes);
 const vault = await viem.getContractAt('CurationVaultV3', vaultAddress);
 const code = await publicClient.getCode({ address: vaultAddress });
-if (!code || code === '0x' || (await vault.read.VERSION()) !== 3n)
+if (
+  !code ||
+  code === '0x' ||
+  (await vault.read.VERSION()) !== 3n ||
+  (await vault.read.REVENUE_POLICY()) !== 2n ||
+  (await vault.read.RESERVE_RELEASE_DURATION()) !== 604800n
+)
   throw new Error(`invalid V3 vault at ${vaultAddress}`);
 if ((await vault.read.curationSigner()).toLowerCase() !== signer.toLowerCase())
   throw new Error('curation signer drift');
@@ -130,6 +136,7 @@ for (const asset of payments) {
   const router = await viem.getContractAt('RevenueRouterV2', asset.routerAddress);
   if (
     (await router.read.VERSION()) !== 2n ||
+    (await router.read.REVENUE_POLICY()) !== 2n ||
     (await router.read.token()).toLowerCase() !== asset.address.toLowerCase() ||
     (await router.read.vault()).toLowerCase() !== vaultAddress.toLowerCase()
   )
