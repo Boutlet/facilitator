@@ -37,7 +37,11 @@
     "deploy:bout:governance:local": "hardhat run scripts/deploy-bout-governance.ts --network localhost --build-profile production",
     "bout:governance:handoff:local": "hardhat run scripts/prepare-bout-governance-handoff.ts --network localhost --build-profile production",
     "deploy:bout:governance:giwa": "hardhat run scripts/deploy-bout-governance.ts --network giwaSepolia --build-profile production",
-    "bout:governance:handoff:giwa": "hardhat run scripts/prepare-bout-governance-handoff.ts --network giwaSepolia --build-profile production"
+    "bout:governance:handoff:giwa": "hardhat run scripts/prepare-bout-governance-handoff.ts --network giwaSepolia --build-profile production",
+    "test:support-curation": "hardhat test solidity contracts/SupportCurationVault.t.sol --network hardhatMainnet",
+    "deploy:support-curation:local": "hardhat run scripts/deploy-support-curation.ts --network localhost --build-profile production",
+    "deploy:support-curation:giwa": "hardhat run scripts/deploy-support-curation.ts --network giwaSepolia --build-profile production",
+    "support-curation:export": "hardhat run scripts/export-support-curation.ts --build-profile production"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-ignition": "^3.1.8",
