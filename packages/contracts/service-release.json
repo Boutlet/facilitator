@@ -1,0 +1,11 @@
+{
+  "chainId": 91342,
+  "token": "0x2A652B7C40d6E694B14c2c32f907fB1270fe2BB6",
+  "vault": "0xF86ba33b4f018C9336bf08FaF5F2E8F74A77D64A",
+  "existingRouter": "0xb4156225e9c81cE07Da46Db2B7e463cB3d424d5b",
+  "owner": "0x5b06bF93d278B9A27735521E7e08ad6A8911130D",
+  "newRouterImplementation": "0x0745a9cd88bb031c983746e7ba1d90223827f1a5",
+  "escrow": "0xd5ea8952aeb77bb4e2d0bd38b313b330f7db308c",
+  "depositor": "0x5aE890488f3f03261f022C9b5c2422Ecec27743c",
+  "worker": "0xB5cB2d45C6AdFd67f58d6B993b00B2fc35F42F98"
+}
