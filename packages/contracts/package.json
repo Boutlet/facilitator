@@ -19,6 +19,8 @@
     "check:revenue-v3:local": "hardhat run scripts/check-revenue-v3.ts --network localhost --build-profile production",
     "check:revenue-v3:giwa": "hardhat run scripts/check-revenue-v3.ts --network giwaSepolia --build-profile production",
     "typecheck": "tsc --noEmit",
+    "test:services": "hardhat test solidity contracts/ServiceEscrow.t.sol --network hardhatMainnet && hardhat test nodejs test/ServiceEscrowIntegration.ts --network hardhatMainnet",
+    "services:prepare": "hardhat run scripts/prepare-service-release.ts --build-profile production",
     "test:bout": "hardhat test solidity contracts/BOUT*.t.sol --network hardhatMainnet && hardhat test nodejs --network hardhatMainnet",
     "deploy:bout:local": "hardhat run scripts/deploy-bout.ts --network localhost --build-profile production",
     "deploy:bout:giwa": "hardhat run scripts/deploy-bout.ts --network giwaSepolia --build-profile production",

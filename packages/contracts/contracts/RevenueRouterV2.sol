@@ -30,6 +30,8 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
     uint256 public constant BPS = 10_000;
     uint256 public constant CREATOR_BPS = 9_000;
     uint256 public constant CURATOR_BPS = 700;
+    uint256 public constant SERVICE_EXTENSION_VERSION = 1;
+    bytes32 public constant SERVICE_RELEASE_TAG = keccak256("BOUTLET_SERVICE_FINAL_RELEASE_V1");
     bytes32 public constant SETTLEMENT_NONCE_TYPEHASH = keccak256(
         "BoutletSettlementV2(uint256 chainId,address router,address token,bytes32 postId,bytes32 paywallKey,bytes32 purchaseId,bytes32 checkoutId,address creator,address payer,uint256 value,uint256 validAfter,uint256 validBefore)"
     );
@@ -57,6 +59,27 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
         bool curationActive;
     }
 
+    struct ServiceSettlement {
+        bytes32 orderId;
+        bytes32 sliceId;
+        bytes32 operationId;
+        bytes32 anchorPostId;
+        bytes32 termsHash;
+        address seller;
+        address treasury;
+        uint256 amount;
+    }
+
+    /// @custom:storage-location erc7201:boutlet.storage.ServiceRevenueV1
+    struct ServiceRevenueStorage {
+        mapping(address escrow => bool allowed) escrows;
+        mapping(address escrow => mapping(bytes32 operationId => bool used)) usedOperations;
+        bool paused;
+    }
+
+    bytes32 private constant SERVICE_REVENUE_STORAGE_LOCATION =
+        0x0602d6cd698561a1918cc2880f67289d1a795a9c39ee57525cf79f2ab1511400;
+
     IERC20 public immutable token;
     ICurationVaultV3 public immutable vault;
 
@@ -77,6 +100,9 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
     event TreasuryTransferStarted(address indexed currentTreasury, address indexed pendingTreasury);
     event TreasuryTransferred(address indexed previousTreasury, address indexed newTreasury);
     event TokenRecovered(address indexed token, uint256 amount);
+    event ServiceEscrowSet(address indexed escrow, bool allowed);
+    event ServiceReleasePauseSet(bool paused);
+    event EscrowSettled(address indexed escrow, bytes32 indexed orderId, bytes32 indexed operationId, bytes32 sliceId, bytes32 anchorPostId, bytes32 termsHash, address seller, address treasury, uint256 amount, uint256 creatorAmount, uint256 curatorAmount, uint256 treasuryAmount);
 
     error ZeroAddress();
     error InvalidContract();
@@ -91,6 +117,9 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
     error CreatorMismatch();
     error InexactTransfer();
     error InvalidUpgradeConfiguration();
+    error NotServiceEscrow();
+    error ServiceReleasePaused();
+    error ServiceOperationAlreadySettled();
 
     modifier onlyFacilitator() {
         if (!_getStorage().facilitators[msg.sender]) revert NotFacilitator();
@@ -142,6 +171,49 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
     function usedPurchaseIds(bytes32 purchaseId) public view returns (bool) { return _getStorage().usedPurchaseIds[purchaseId]; }
     function pause() external onlyOwner { _pause(); }
     function unpause() external onlyOwner { _unpause(); }
+
+    function setServiceEscrow(address escrow, bool allowed) external onlyOwner {
+        if (escrow == address(0)) revert ZeroAddress();
+        if (allowed && escrow.code.length == 0) revert InvalidContract();
+        _getServiceStorage().escrows[escrow] = allowed;
+        emit ServiceEscrowSet(escrow, allowed);
+    }
+
+    function setServiceReleasePaused(bool paused_) external onlyOwner {
+        _getServiceStorage().paused = paused_;
+        emit ServiceReleasePauseSet(paused_);
+    }
+
+    function serviceEscrows(address escrow) external view returns (bool) { return _getServiceStorage().escrows[escrow]; }
+    function serviceReleasePaused() external view returns (bool) { return _getServiceStorage().paused; }
+    function usedServiceOperations(address escrow, bytes32 operationId) external view returns (bool) { return _getServiceStorage().usedOperations[escrow][operationId]; }
+
+    /// @notice Only a trusted escrow may release its own custody balance. No buyer authorization is consumed here.
+    function settleEscrow(ServiceSettlement calldata input) external whenNotPaused nonReentrant {
+        ServiceRevenueStorage storage $ = _getServiceStorage();
+        if (!$.escrows[msg.sender]) revert NotServiceEscrow();
+        if ($.paused) revert ServiceReleasePaused();
+        if (input.orderId == 0 || input.sliceId == 0 || input.operationId == 0 || input.anchorPostId == 0 || input.termsHash == 0) revert InvalidId();
+        if (input.seller == address(0) || input.treasury == address(0)) revert ZeroAddress();
+        if (input.amount == 0) revert ZeroValue();
+        if ($.usedOperations[msg.sender][input.operationId]) revert ServiceOperationAlreadySettled();
+        address registeredCreator = vault.creatorOf(input.anchorPostId);
+        if (registeredCreator != address(0) && registeredCreator != input.seller) revert CreatorMismatch();
+        $.usedOperations[msg.sender][input.operationId] = true;
+        // A slice can have only one final release, even if a caller changes operationId.
+        vault.consumeCheckoutId(keccak256(abi.encode(SERVICE_RELEASE_TAG, block.chainid, msg.sender, input.orderId, input.sliceId)));
+        uint256 routerBefore = token.balanceOf(address(this));
+        uint256 escrowBefore = token.balanceOf(msg.sender);
+        token.safeTransferFrom(msg.sender, address(this), input.amount);
+        if (token.balanceOf(address(this)) - routerBefore != input.amount || escrowBefore - token.balanceOf(msg.sender) != input.amount) revert InexactTransfer();
+        (uint256 creatorAmount, uint256 curatorAmount, uint256 treasuryAmount) =
+            _distribute(input.anchorPostId, input.seller, input.treasury, input.amount);
+        _emitEscrowSettled(input, creatorAmount, curatorAmount, treasuryAmount);
+    }
+
+    function _emitEscrowSettled(ServiceSettlement calldata input, uint256 creatorAmount, uint256 curatorAmount, uint256 treasuryAmount) private {
+        emit EscrowSettled(msg.sender, input.orderId, input.operationId, input.sliceId, input.anchorPostId, input.termsHash, input.seller, input.treasury, input.amount, creatorAmount, curatorAmount, treasuryAmount);
+    }
 
     function recoverToken(IERC20 foreignToken, uint256 amount) external onlyOwner nonReentrant {
         if (address(foreignToken) == address(0)) revert ZeroAddress();
@@ -206,18 +278,19 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
         IERC3009V2(address(token)).receiveWithAuthorization(auth.from, address(this), auth.value, auth.validAfter, auth.validBefore, auth.nonce, auth.v, auth.r, auth.s);
         if (token.balanceOf(address(this)) - beforeBalance != auth.value || payerBefore - token.balanceOf(auth.from) != auth.value) revert InexactTransfer();
 
-        input.curatorAmount = Math.mulDiv(auth.value, CURATOR_BPS, BPS);
-        input.creatorAmount = Math.mulDiv(auth.value, CREATOR_BPS, BPS);
-        input.treasuryAmount = auth.value - input.creatorAmount - input.curatorAmount;
-
-        if (input.creatorAmount != 0) _sendExact(input.creator, input.creatorAmount);
-        if (input.curatorAmount != 0) {
-            token.forceApprove(address(vault), input.curatorAmount);
-        }
-        vault.notifyRevenue(input.postId, input.creator, input.curatorAmount);
-        if (input.curatorAmount != 0) token.forceApprove(address(vault), 0);
-        if (input.treasuryAmount != 0) _sendExact($.treasury, input.treasuryAmount);
+        (input.creatorAmount, input.curatorAmount, input.treasuryAmount) = _distribute(input.postId, input.creator, $.treasury, auth.value);
         _emitSettled(input, auth);
+    }
+
+    function _distribute(bytes32 postId, address creator, address treasury_, uint256 value) private returns (uint256 creatorAmount, uint256 curatorAmount, uint256 treasuryAmount) {
+        curatorAmount = Math.mulDiv(value, CURATOR_BPS, BPS);
+        creatorAmount = Math.mulDiv(value, CREATOR_BPS, BPS);
+        treasuryAmount = value - creatorAmount - curatorAmount;
+        if (creatorAmount != 0) _sendExact(creator, creatorAmount);
+        if (curatorAmount != 0) token.forceApprove(address(vault), curatorAmount);
+        vault.notifyRevenue(postId, creator, curatorAmount);
+        if (curatorAmount != 0) token.forceApprove(address(vault), 0);
+        if (treasuryAmount != 0) _sendExact(treasury_, treasuryAmount);
     }
 
     function _emitSettled(SettlementInput memory input, Authorization calldata auth) private {
@@ -234,5 +307,9 @@ contract RevenueRouterV2 is Ownable2StepUpgradeable, PausableUpgradeable, Reentr
 
     function _getStorage() private pure returns (RevenueRouterV2Storage storage $) {
         assembly { $.slot := REVENUE_ROUTER_V2_STORAGE_LOCATION }
+    }
+
+    function _getServiceStorage() private pure returns (ServiceRevenueStorage storage $) {
+        assembly { $.slot := SERVICE_REVENUE_STORAGE_LOCATION }
     }
 }

@@ -40,7 +40,8 @@
     "contracts:deploy:bout:governance:giwa": "yarn workspace contracts deploy:bout:governance:giwa",
     "contracts:bout:governance:handoff:local": "yarn workspace contracts bout:governance:handoff:local",
     "contracts:bout:governance:handoff:giwa": "yarn workspace contracts bout:governance:handoff:giwa",
-    "test:x402:v3": "node --import tsx --test src/lib/x402/facilitator-v3.test.ts src/lib/x402/gas-budget.test.ts"
+    "test:x402:v3": "node --import tsx --test src/lib/x402/facilitator-v3.test.ts src/lib/x402/gas-budget.test.ts",
+    "test:services": "node --import tsx --test src/lib/services/*.test.ts"
   },
   "workspaces": [
     "packages/*"
