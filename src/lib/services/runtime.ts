@@ -45,11 +45,12 @@ export async function serviceContext(): Promise<ServiceContext> {
     tokenName: process.env.SERVICE_ESCROW_TOKEN_NAME || 'BOUT',
     tokenVersion: process.env.SERVICE_ESCROW_TOKEN_VERSION || '1',
   };
-  const confirmations = Math.max(
-    2,
-    Number(process.env.SERVICE_ESCROW_CONFIRMATIONS || 2),
+  // Number of canonical blocks *after* the deposit block, also used by Worker.
+  const confirmations = Number(
+    process.env.PAID_SERVICE_CONFIRMATIONS ||
+      Math.max(3, Number(process.env.SERVICE_ESCROW_CONFIRMATIONS || 3)),
   );
-  if (!Number.isInteger(confirmations) || confirmations > 100)
+  if (!Number.isInteger(confirmations) || confirmations < 1 || confirmations > 100)
     throw new Error('SERVICE_INVALID_CONFIRMATIONS');
   const rpc = process.env.GIWA_RPC_URL;
   if (!rpc || !/^https?:\/\//.test(rpc)) throw new Error('SERVICE_RPC_REQUIRED');

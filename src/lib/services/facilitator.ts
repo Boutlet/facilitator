@@ -53,6 +53,8 @@ export type ServiceSettlementResult = {
   state: 'CONFIRMED' | 'PENDING' | 'UNKNOWN' | 'REVERTED' | 'NOT_FOUND';
   transaction?: Hex;
   blockNumber?: string;
+  blockHash?: Hex;
+  blockTimestamp?: string;
   error?: string;
 };
 const sameAddress = (left: string, right: string) =>
@@ -283,12 +285,11 @@ export async function reconcileServiceDeposit(
       ctx.client.getBlockNumber(),
       ctx.client.getBlock({ blockNumber: receipt.blockNumber }),
     ]);
-    if (
-      canonical.hash !== receipt.blockHash ||
-      head < receipt.blockNumber + BigInt(ctx.confirmations - 1)
-    )
+    if (!canonical || canonical.hash !== receipt.blockHash)
       return { success: false, state: 'PENDING', transaction };
-    if (receipt.status === 'reverted')
+    const deepEnough = head >= receipt.blockNumber + BigInt(ctx.confirmations);
+    if (receipt.status === 'reverted') {
+      if (!deepEnough) return { success: false, state: 'PENDING', transaction };
       return {
         success: false,
         state: 'REVERTED',
@@ -296,6 +297,7 @@ export async function reconcileServiceDeposit(
         blockNumber: String(receipt.blockNumber),
         error: 'SERVICE_DEPOSIT_REVERTED',
       };
+    }
     if (
       receipt.status !== 'success' ||
       Number(order.status) === 0 ||
@@ -308,10 +310,12 @@ export async function reconcileServiceDeposit(
         error: 'SERVICE_DEPOSIT_EVENT_MISMATCH',
       };
     return {
-      success: true,
-      state: 'CONFIRMED',
+      success: deepEnough,
+      state: deepEnough ? 'CONFIRMED' : 'PENDING',
       transaction,
       blockNumber: String(receipt.blockNumber),
+      blockHash: canonical.hash,
+      blockTimestamp: String(canonical.timestamp),
     };
   } catch {
     return {

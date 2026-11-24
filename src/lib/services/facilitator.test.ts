@@ -94,7 +94,7 @@ async function fixture() {
     client: {
       getChainId: async () => rail.chainId,
       getBlock: async () => ({ timestamp: 1000n, hash: id('block') }),
-      getBlockNumber: async () => 101n,
+      getBlockNumber: async () => 102n,
       readContract: async ({ functionName }) => {
         switch (functionName) {
           case 'token':
@@ -255,8 +255,14 @@ test('journal failure prevents any broadcast', async () => {
 });
 test('insufficient confirmations retain pending state', async () => {
   const { deposit, ctx } = await fixture();
-  ctx.client.getBlockNumber = async () => 100n;
-  assert.equal((await settleServiceDeposit(deposit, ctx)).state, 'PENDING');
+  ctx.client.getBlockNumber = async () => 101n;
+  const mined = await settleServiceDeposit(deposit, ctx);
+  assert.equal(mined.state, 'PENDING');
+  assert.equal(mined.success, false);
+  assert.equal(mined.blockHash, id('block'));
+  assert.equal(mined.blockTimestamp, '1000');
+  ctx.client.getBlockNumber = async () => 102n;
+  assert.equal((await reconcileServiceDeposit(deposit.terms, ctx)).state, 'CONFIRMED');
 });
 test('reorged receipt is never treated as paid', async () => {
   const { deposit, ctx } = await fixture();

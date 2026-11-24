@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit",
     "test:services": "hardhat test solidity contracts/ServiceEscrow.t.sol --network hardhatMainnet && hardhat test nodejs test/ServiceEscrowIntegration.ts --network hardhatMainnet",
     "services:prepare": "hardhat run scripts/prepare-service-release.ts --build-profile production",
+    "services:resume:giwa": "hardhat run scripts/resume-service-escrow.ts --network giwaSepolia",
     "test:bout": "hardhat test solidity contracts/BOUT*.t.sol --network hardhatMainnet && hardhat test nodejs --network hardhatMainnet",
     "deploy:bout:local": "hardhat run scripts/deploy-bout.ts --network localhost --build-profile production",
     "deploy:bout:giwa": "hardhat run scripts/deploy-bout.ts --network giwaSepolia --build-profile production",
